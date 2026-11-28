@@ -1,0 +1,26 @@
+{% set archive_query = {'sort': sort, 'from': date_from or none, 'to': date_to or none} %}
+<div class="archive-controls">
+  <nav class="archive-tabs" aria-label="Game archives">
+    <a class="button{% if request.endpoint != 'bokword_archive' %} secondary{% endif %}" href="{{ url_for('bokword_archive', **archive_query) }}" {% if request.endpoint == 'bokword_archive' %}aria-current="page"{% endif %}>Bokword</a>
+    <a class="button{% if request.endpoint != 'boknections_archive' %} secondary{% endif %}" href="{{ url_for('boknections_archive', **archive_query) }}" {% if request.endpoint == 'boknections_archive' %}aria-current="page"{% endif %}>Boknections</a>
+    <a class="button{% if request.endpoint != 'hidden_bok_archive' %} secondary{% endif %}" href="{{ url_for('hidden_bok_archive', **archive_query) }}" {% if request.endpoint == 'hidden_bok_archive' %}aria-current="page"{% endif %}>Hidden Bok</a>
+  </nav>
+  <form class="archive-filter" method="get" action="{{ url_for(request.endpoint) }}" data-archive-filter>
+    <div class="archive-filter-row">
+      <label for="sort">Sort by</label>
+      <select id="sort" name="sort" data-archive-sort>
+        <option value="new" {% if sort == 'new' %}selected{% endif %}>Newest first</option>
+        <option value="old" {% if sort == 'old' %}selected{% endif %}>Oldest first</option>
+        <option value="custom" {% if sort == 'custom' %}selected{% endif %}>Custom order</option>
+      </select>
+    </div>
+    <div class="archive-filter-row" data-archive-dates {% if sort != 'custom' %}hidden{% endif %}>
+      <label for="from">Cleared from</label>
+      <input id="from" name="from" type="date" value="{{ date_from }}">
+      <label for="to">to</label>
+      <input id="to" name="to" type="date" value="{{ date_to }}">
+    </div>
+    <noscript><button class="button" type="submit">Show results</button></noscript>
+  </form>
+</div>
+{% if sort == 'custom' %}<p class="help">Showing puzzles cleared within the chosen dates, newest first. Set both dates to the same day to find a specific date.</p>{% endif %}

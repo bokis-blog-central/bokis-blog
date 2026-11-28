@@ -37,7 +37,7 @@
           <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
           <button class="button secondary" type="submit">Add current Boknections to archive</button>
         </form>
-        <p class="help">Adding saves the published puzzle and its solvers without resetting progress.</p>
+        <p class="help">Adding saves the puzzle, its solvers, and players' progress without resetting the live game or replacing existing archive attempts.</p>
       {% endif %}
       <p><a class="button secondary" href="{{ url_for('admin_archive', add='boknections', _anchor='add-boknections') }}">Add a past Boknections to the archive</a></p>
     {% endif %}

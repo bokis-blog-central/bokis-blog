@@ -61,10 +61,14 @@ A small multi-user blog built with Flask and SQLite.
   saved scores remain available. Admins can manually adjust cumulative victory counts
   from the Admin page.
 - Game archives: cleared Bokwords and replaced Boknections and Hidden Bok puzzles
-  are preserved with their original victors. Logged-in players' archive inputs and
+  are preserved with their original victors. Each archive can be sorted by date or
+  filtered to a date range; the selection carries over between games. Logged-in players' archive inputs and
   victories are saved to their accounts. Resetting an archive puzzle clears its
   current attempt but keeps its archive victory; archive wins do not affect main
-  scores or badges. Admins can add current puzzles and manually add past puzzles
+  scores or badges. Archiving a current puzzle copies each player's saved attempt,
+  including completed games, unless that player already has an archive attempt.
+  Boknections placements previously stored in a browser are copied to the account
+  when the player next opens the current puzzle. Admins can add current puzzles and manually add past puzzles
   for all three games, and edit Bokword and Boknections archive entries. Adding
   a current Boknections or Hidden Bok preserves its progress; later solvers are
   added to the same archive entry when it is added again or replaced.

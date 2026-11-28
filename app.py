@@ -185,6 +185,7 @@ CREATE TABLE IF NOT EXISTS boknections_progress (
     locked         TEXT NOT NULL DEFAULT '[]',
     wild_found     INTEGER NOT NULL DEFAULT 0,
     solved         INTEGER NOT NULL DEFAULT 0,
+    placement      TEXT,
     PRIMARY KEY (user_id, puzzle_version)
 );
 
@@ -290,6 +291,9 @@ def migrate_db():
         },
         "hidden_bok_progress": {
             "cells": "TEXT",
+        },
+        "boknections_progress": {
+            "placement": "TEXT",
         },
         "hidden_bok_state": {
             "archive_id": "INTEGER REFERENCES hidden_bok_archive(id) ON DELETE SET NULL",
@@ -722,14 +726,46 @@ def validate_boknections_form(form):
 
 def get_boknections_progress(user_id, version):
     row = db().execute(
-        "SELECT attempts_used, locked, wild_found, solved FROM boknections_progress "
+        "SELECT attempts_used, locked, wild_found, solved, placement FROM boknections_progress "
         "WHERE user_id = ? AND puzzle_version = ?", (user_id, version)).fetchone()
     if row is None:
         return {"attempts_used": 0, "locked": [], "wild_found": False,
-                "solved": False}
+                "solved": False, "placement": None}
     return {"attempts_used": row["attempts_used"],
             "locked": json.loads(row["locked"]),
-            "wild_found": bool(row["wild_found"]), "solved": bool(row["solved"])}
+            "wild_found": bool(row["wild_found"]), "solved": bool(row["solved"]),
+            "placement": json.loads(row["placement"]) if row["placement"] else None}
+
+
+def validate_boknections_placement(value, puzzle):
+    if not isinstance(value, dict):
+        abort(400)
+    groups, wild = value.get("groups"), value.get("wild")
+    if (not isinstance(groups, list) or len(groups) > BOKNECTIONS_GROUPS
+            or not all(isinstance(group, list) and len(group) == 3
+                       and all(word is None or isinstance(word, str) for word in group)
+                       for group in groups)
+            or not (wild is None or isinstance(wild, str))):
+        abort(400)
+    available = {word for category in puzzle["categories"] for word in category["words"]}
+    available.add(puzzle["wild"])
+    placed = [word for group in groups for word in group if word is not None]
+    if wild is not None:
+        placed.append(wild)
+    if len(placed) != len(set(placed)) or not set(placed) <= available:
+        abort(400)
+    return {"groups": groups, "wild": wild}
+
+
+def remaining_boknections_placement(placement, categories, newly, wild_found):
+    if placement is None:
+        return None
+    found = [set(categories[i]["words"]) for i in newly]
+    return {
+        "groups": [group for group in placement["groups"]
+                   if not (all(isinstance(word, str) for word in group) and set(group) in found)],
+        "wild": None if wild_found else placement.get("wild"),
+    }
 
 
 def boknections_board(puzzle, progress):
@@ -764,6 +800,7 @@ def boknections_board(puzzle, progress):
         "attempts_max": BOKNECTIONS_ATTEMPTS,
         "solved": progress["solved"],
         "over": over,
+        "placement": progress.get("placement"),
     }
 
 
@@ -2304,22 +2341,30 @@ def admin_reset_crossword():
 @app.post("/admin/crossword/archive")
 @admin_required
 def admin_archive_current_crossword():
+    db().execute("BEGIN IMMEDIATE")
     crossword = get_crossword()
     if crossword is None:
+        db().rollback()
         flash("There is no published Bokword to archive.", "error")
         return redirect(url_for("admin") + "#crossword")
     serialized = json.dumps(crossword["clues"], ensure_ascii=False, sort_keys=True)
-    if db().execute(
-            "SELECT 1 FROM bokword_archive WHERE solution = ? AND clues = ?",
-            (crossword["solution"], serialized)).fetchone():
-        flash("This Bokword is already in the archive.", "info")
-        return redirect(url_for("admin") + "#crossword")
+    existing = db().execute(
+        "SELECT id FROM bokword_archive WHERE solution = ? AND clues = ? ORDER BY id LIMIT 1",
+        (crossword["solution"], serialized)).fetchone()
     victors = [row["username"] for row in db().execute(
         "SELECT u.username FROM crossword_completions c "
         "JOIN users u ON u.id = c.user_id WHERE c.puzzle_version = ? "
         "ORDER BY c.completed_at, u.username", (crossword["version"],))]
-    add_archive_entry(crossword["solution"], crossword["clues"], victors)
+    if existing:
+        entry_id = existing["id"]
+        merge_archive_victors("bokword_archive", entry_id, victors)
+    else:
+        entry_id = add_archive_entry(crossword["solution"], crossword["clues"], victors)
+    copy_bokword_progress(crossword, entry_id)
     db().commit()
+    if existing:
+        flash("This Bokword is already in the archive; new players' progress was saved.", "info")
+        return redirect(url_for("admin") + "#crossword")
     flash("The current Bokword was added to the archive with its solvers as "
           "original victors.", "ok")
     return redirect(url_for("admin") + "#crossword")
@@ -2509,23 +2554,20 @@ def check_boknections(entry_id=None):
     solved = len(locked) == BOKNECTIONS_GROUPS and wild_now
     if entry_id is not None:
         state, won = load_archive_progress("boknections", entry_id)
-        placement = state.get("placement")
-        if isinstance(placement, dict) and isinstance(placement.get("groups"), list):
-            found = [set(categories[i]["words"]) for i in newly]
-            placement["groups"] = [
-                group for group in placement["groups"]
-                if not (isinstance(group, list) and all(isinstance(word, str) for word in group)
-                        and set(group) in found)]
-            if wild_now:
-                placement["wild"] = None
+        placement = remaining_boknections_placement(state.get("placement"), categories, newly, wild_now)
+        if placement is not None:
+            state["placement"] = placement
         state.update(attempts_used=progress["attempts_used"] + 1, locked=locked,
                      wild_found=wild_now, solved=solved)
         save_archive_state("boknections", entry_id, state, won or solved)
     else:
+        saved_placement = remaining_boknections_placement(progress["placement"], categories, newly, wild_now)
         db().execute(
             "UPDATE boknections_progress SET attempts_used = attempts_used + 1, "
-            "locked = ?, wild_found = ?, solved = ? WHERE user_id = ? AND puzzle_version = ?",
-            (json.dumps(locked), int(wild_now), int(solved), user_id, version))
+            "locked = ?, wild_found = ?, solved = ?, placement = ? WHERE user_id = ? AND puzzle_version = ?",
+            (json.dumps(locked), int(wild_now), int(solved),
+             json.dumps(saved_placement, ensure_ascii=False) if saved_placement is not None else None,
+             user_id, version))
     if solved and entry_id is None:
         db().execute(
             "UPDATE users SET boknections_victories = boknections_victories + 1 "
@@ -2535,6 +2577,31 @@ def check_boknections(entry_id=None):
     return jsonify(solved=solved, correct=len(newly) + int(wild_now and not progress["wild_found"]),
                    attempts_left=BOKNECTIONS_ATTEMPTS - used,
                    over=not solved and used >= BOKNECTIONS_ATTEMPTS)
+
+
+@app.post("/boknections/progress")
+@login_required
+def save_boknections_progress():
+    try:
+        placement = json.loads(request.form.get("state", ""))
+    except ValueError:
+        abort(400)
+    db().execute("BEGIN IMMEDIATE")
+    puzzle = get_boknections() if boknections_enabled() else None
+    if puzzle is None or request.form.get("version", type=int) != puzzle["version"]:
+        db().rollback()
+        return jsonify(error="The puzzle is unavailable or has changed; reload and try again."), 409
+    placement = validate_boknections_placement(placement, puzzle)
+    progress = get_boknections_progress(g.user["id"], puzzle["version"])
+    if progress["solved"] or progress["attempts_used"] >= BOKNECTIONS_ATTEMPTS:
+        db().rollback()
+        return jsonify(error="The puzzle is already finished."), 409
+    db().execute(
+        "INSERT INTO boknections_progress (user_id, puzzle_version, placement) VALUES (?, ?, ?) "
+        "ON CONFLICT(user_id, puzzle_version) DO UPDATE SET placement = excluded.placement",
+        (g.user["id"], puzzle["version"], json.dumps(placement, ensure_ascii=False)))
+    db().commit()
+    return jsonify(saved=True)
 
 
 @app.get("/admin/search/posts")
@@ -2655,24 +2722,8 @@ def save_archive_progress(game, entry_id):
         else:
             abort(400)
     else:
-        if not isinstance(value, dict):
-            abort(400)
-        groups, wild = value.get("groups"), value.get("wild")
-        if (not isinstance(groups, list) or len(groups) > BOKNECTIONS_GROUPS
-                or not all(isinstance(group, list) and len(group) == 3
-                           and all(word is None or isinstance(word, str) for word in group)
-                           for group in groups)
-                or not (wild is None or isinstance(wild, str))):
-            abort(400)
         puzzle = json.loads(row["puzzle"])
-        available = {word for category in puzzle["categories"] for word in category["words"]}
-        available.add(puzzle["wild"])
-        placed = [word for group in groups for word in group if word is not None]
-        if wild is not None:
-            placed.append(wild)
-        if len(placed) != len(set(placed)) or not set(placed) <= available:
-            abort(400)
-        state["placement"] = value
+        state["placement"] = validate_boknections_placement(value, puzzle)
     save_archive_state(game, entry_id, state, won)
     db().commit()
     return jsonify(saved=True)
@@ -2741,6 +2792,58 @@ def add_hidden_bok_archive_entry(answer, hint, victors, cleared_at=None):
     return cursor.lastrowid
 
 
+def copy_archive_progress(user_id, game, entry_id, state, won):
+    db().execute(
+        "INSERT INTO archive_progress (user_id, game, entry_id, state, won) VALUES (?, ?, ?, ?, ?) "
+        "ON CONFLICT(user_id, game, entry_id) DO NOTHING",
+        (user_id, game, entry_id, json.dumps(state, ensure_ascii=False), int(won)))
+
+
+def copy_bokword_progress(crossword, entry_id):
+    rows = db().execute(
+        "SELECT players.user_id, p.answers, c.user_id AS completed_user, c.guess "
+        "FROM (SELECT user_id FROM crossword_progress WHERE puzzle_version = ? "
+        "UNION SELECT user_id FROM crossword_completions WHERE puzzle_version = ?) players "
+        "LEFT JOIN crossword_progress p ON p.user_id = players.user_id AND p.puzzle_version = ? "
+        "LEFT JOIN crossword_completions c ON c.user_id = players.user_id AND c.puzzle_version = ?",
+        (crossword["version"],) * 4).fetchall()
+    for row in rows:
+        guess = row["guess"]
+        solved = row["completed_user"] is not None and (not guess or (
+            len(guess) == 225 and crossword_match_key(guess) == crossword_match_key(crossword["solution"])))
+        state = {}
+        if row["answers"]:
+            state["answers"] = json.loads(row["answers"])
+        elif guess:
+            state["answers"] = {str(i): char for i, char in enumerate(guess) if char != "#"}
+        if solved:
+            state.update(solved=True, guess=guess or crossword["solution"])
+        copy_archive_progress(row["user_id"], "bokword", entry_id, state, solved)
+
+
+def copy_boknections_progress(version, entry_id):
+    rows = db().execute(
+        "SELECT user_id, attempts_used, locked, wild_found, solved, placement "
+        "FROM boknections_progress WHERE puzzle_version = ?", (version,)).fetchall()
+    for row in rows:
+        state = {"attempts_used": row["attempts_used"], "locked": json.loads(row["locked"]),
+                 "wild_found": bool(row["wild_found"]), "solved": bool(row["solved"])}
+        if row["placement"]:
+            state["placement"] = json.loads(row["placement"])
+        copy_archive_progress(row["user_id"], "boknections", entry_id, state, row["solved"])
+
+
+def copy_hidden_bok_progress(version, entry_id):
+    rows = db().execute(
+        "SELECT user_id, answer, cells, solved FROM hidden_bok_progress WHERE puzzle_version = ?",
+        (version,)).fetchall()
+    for row in rows:
+        state = {"answer": row["answer"], "solved": bool(row["solved"])}
+        if row["cells"]:
+            state["cells"] = json.loads(row["cells"])
+        copy_archive_progress(row["user_id"], "hidden-bok", entry_id, state, row["solved"])
+
+
 def merge_archive_victors(table, entry_id, victors):
     row = db().execute(f"SELECT victors FROM {table} WHERE id = ?", (entry_id,)).fetchone()
     existing = json.loads(row["victors"])
@@ -2757,7 +2860,9 @@ def archive_current_boknections(state):
         entry_id = add_boknections_archive_entry(json.loads(state["puzzle"]), victors)
         db().execute("UPDATE boknections_state SET archive_id = ? WHERE id = 1", (entry_id,))
     else:
-        merge_archive_victors("boknections_archive", state["archive_id"], victors)
+        entry_id = state["archive_id"]
+        merge_archive_victors("boknections_archive", entry_id, victors)
+    copy_boknections_progress(state["version"], entry_id)
 
 
 def archive_current_hidden_bok(state):
@@ -2768,8 +2873,10 @@ def archive_current_hidden_bok(state):
         entry_id = add_hidden_bok_archive_entry(state["answer"], state["hint"], victors)
         db().execute("UPDATE hidden_bok_state SET archive_id = ? WHERE id = 1", (entry_id,))
     else:
-        db().execute("UPDATE hidden_bok_archive SET hint = ? WHERE id = ?", (state["hint"], state["archive_id"]))
-        merge_archive_victors("hidden_bok_archive", state["archive_id"], victors)
+        entry_id = state["archive_id"]
+        db().execute("UPDATE hidden_bok_archive SET hint = ? WHERE id = ?", (state["hint"], entry_id))
+        merge_archive_victors("hidden_bok_archive", entry_id, victors)
+    copy_hidden_bok_progress(state["version"], entry_id)
 
 
 def parse_victors(text):
@@ -2810,8 +2917,7 @@ def get_archive_entry(entry_id):
     return row
 
 
-@app.get("/bokword-archive")
-def bokword_archive():
+def archive_filter():
     sort = request.args.get("sort", "new")
     if sort not in ("new", "old", "custom"):
         sort = "new"
@@ -2830,16 +2936,22 @@ def bokword_archive():
         clauses.append("date(a.cleared_at) <= ?")
         params.append(date_to)
     where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+    return sort, date_from or "", date_to or "", where, orders[sort], params
+
+
+@app.get("/bokword-archive")
+def bokword_archive():
+    sort, date_from, date_to, where, order, params = archive_filter()
     rows = db().execute(
         "SELECT a.id, a.victors, a.cleared_at, a.post_id, p.title AS post_title "
         "FROM bokword_archive a LEFT JOIN posts p ON p.id = a.post_id "
-        f"{where} ORDER BY {orders[sort]}", params).fetchall()
+        f"{where} ORDER BY {order}", params).fetchall()
     entries = [{"id": r["id"], "cleared_at": r["cleared_at"],
                 "victor_count": len(json.loads(r["victors"])),
                 "post_id": r["post_id"], "post_title": r["post_title"]}
                for r in rows]
     return render_template("archive.html", entries=entries, sort=sort,
-                           date_from=date_from or "", date_to=date_to or "")
+                           date_from=date_from, date_to=date_to)
 
 
 @app.get("/bokword-archive/<int:entry_id>")
@@ -2886,14 +2998,15 @@ def check_archive_bokword(entry_id):
 
 @app.get("/boknections-archive")
 def boknections_archive():
+    sort, date_from, date_to, where, order, params = archive_filter()
     rows = db().execute(
-        "SELECT id, puzzle, victors, cleared_at FROM boknections_archive "
-        "ORDER BY cleared_at DESC, id DESC").fetchall()
-    entries = [{"id": row["id"], "puzzle": json.loads(row["puzzle"]),
-                "cleared_at": row["cleared_at"],
+        "SELECT a.id, a.victors, a.cleared_at FROM boknections_archive a "
+        f"{where} ORDER BY {order}", params).fetchall()
+    entries = [{"id": row["id"], "cleared_at": row["cleared_at"],
                 "victor_count": len(json.loads(row["victors"]))}
                for row in rows]
-    return render_template("archive_boknections.html", entries=entries)
+    return render_template("archive_boknections.html", entries=entries, sort=sort,
+                           date_from=date_from, date_to=date_to)
 
 
 @app.get("/boknections-archive/<int:entry_id>")
@@ -2923,9 +3036,14 @@ def boknections_archive_entry(entry_id):
 
 @app.get("/hidden-bok-archive")
 def hidden_bok_archive():
-    rows = db().execute("SELECT id, cleared_at, victors FROM hidden_bok_archive "
-                        "ORDER BY cleared_at DESC, id DESC").fetchall()
-    return render_template("archive_hidden_bok.html", entries=rows)
+    sort, date_from, date_to, where, order, params = archive_filter()
+    rows = db().execute("SELECT a.id, a.cleared_at, a.victors FROM hidden_bok_archive a "
+                        f"{where} ORDER BY {order}", params).fetchall()
+    entries = [{"id": row["id"], "cleared_at": row["cleared_at"],
+                "victor_count": len(json.loads(row["victors"]))}
+               for row in rows]
+    return render_template("archive_hidden_bok.html", entries=entries, sort=sort,
+                           date_from=date_from, date_to=date_to)
 
 
 @app.get("/hidden-bok-archive/<int:entry_id>")
@@ -2933,10 +3051,16 @@ def hidden_bok_archive_entry(entry_id):
     row = archive_puzzle("hidden-bok", entry_id)
     state, won = load_archive_progress("hidden-bok", entry_id)
     shape = hidden_bok_shape(row["answer"])
+    victors = json.loads(row["victors"])
+    existing = set()
+    if victors:
+        marks = ",".join("?" for _ in victors)
+        existing = {r["username"] for r in db().execute(
+            f"SELECT username FROM users WHERE username IN ({marks})", victors)}
     return render_template("archive_hidden_bok_entry.html", entry=row,
                            shape=shape, state=state,
                            cells=state.get("cells", hidden_bok_cells(state.get("answer", ""), shape)),
-                           archive_won=won, victors=json.loads(row["victors"]))
+                           archive_won=won, victors=victors, existing_users=existing)
 
 
 @app.post("/hidden-bok-archive/<int:entry_id>/check")

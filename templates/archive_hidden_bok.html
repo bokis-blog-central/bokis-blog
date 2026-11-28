@@ -1,16 +1,24 @@
 {% extends "base.html" %}
 {% block title %}Hidden Bok archive | {% endblock %}
 {% block content %}
-<div class="wrap page narrow">
+<div class="wrap page">
   <h1 class="page-title">Hidden Bok archive</h1>
-  <nav class="archive-tabs" aria-label="Game archives">
-    <a class="button secondary" href="{{ url_for('bokword_archive') }}">Bokword</a>
-    <a class="button secondary" href="{{ url_for('boknections_archive') }}">Boknections</a>
-    <a class="button secondary" href="{{ url_for('hidden_bok_archive') }}">Hidden Bok</a>
-  </nav>
-  <ol class="post-list">
-    {% for entry in entries %}<li class="post-item"><a href="{{ url_for('hidden_bok_archive_entry', entry_id=entry.id) }}">Hidden Bok cleared {{ entry.cleared_at|date }}</a></li>
-    {% else %}<li>No archived Hidden Bok puzzles yet.</li>{% endfor %}
-  </ol>
+  <p class="muted">Play past Hidden Bok puzzles and see their original victors.</p>
+  {% include "_archive_controls.html" %}
+  {% if entries %}
+    <ol class="post-list">
+      {% for e in entries %}
+        <li class="post-item">
+          <time datetime="{{ e.cleared_at|iso }}">{{ e.cleared_at|date }}</time>
+          <div>
+            <h3><a href="{{ url_for('hidden_bok_archive_entry', entry_id=e.id) }}">Hidden Bok cleared {{ e.cleared_at|date }}</a></h3>
+            <ul class="meta"><li>{{ e.victor_count }} {{ 'victor' if e.victor_count == 1 else 'victors' }}</li></ul>
+          </div>
+        </li>
+      {% endfor %}
+    </ol>
+  {% else %}
+    <p class="empty">{% if sort == 'custom' and (date_from or date_to) %}No archived Hidden Bok puzzles match.{% else %}No archived Hidden Bok puzzles yet.{% endif %}</p>
+  {% endif %}
 </div>
 {% endblock %}

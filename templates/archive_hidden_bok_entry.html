@@ -1,10 +1,10 @@
 {% extends "base.html" %}
 {% block title %}Hidden Bok archive | {% endblock %}
 {% block content %}
-<div class="wrap page narrow">
+<div class="wrap page">
   <p><a href="{{ url_for('hidden_bok_archive') }}">&larr; Hidden Bok archive</a></p>
   <h1 class="page-title">Hidden Bok cleared {{ entry.cleared_at|date }}</h1>
-  <p>Original victors: {{ victors|join(', ') if victors else 'none' }}</p>
+  <p>Original victors: {% for name in victors %}{% if name in existing_users %}<a href="{{ url_for('profile', username=name) }}">{{ name }}</a>{% else %}{{ name }}{% endif %}{% if not loop.last %}, {% endif %}{% else %}none{% endfor %}</p>
   {% if archive_won %}<p role="status">Archive victory earned.</p>{% endif %}
   {% if g.user %}{% set archive_game = 'hidden-bok' %}{% include "_archive_reset.html" %}{% endif %}
   {% set hint = entry.hint %}

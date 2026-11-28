@@ -71,6 +71,9 @@
       <div data-boknections
            data-playable="{{ 'true' if g.user and not boknections.solved and not boknections.over else 'false' }}"
            data-check-url="{{ url_for('check_boknections') }}"
+           data-progress-url="{{ url_for('save_boknections_progress') }}"
+           data-placement='{{ boknections.placement|tojson }}'
+           data-version="{{ boknections.version }}"
            data-csrf="{{ csrf_token() }}"
            data-storage-key="boknections-{{ boknections.version }}-{{ g.user.id if g.user else 0 }}">
         <p class="help">

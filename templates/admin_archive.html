@@ -2,7 +2,7 @@
 {% from "_admin_macros.html" import crossword_fields, post_picker %}
 {% block title %}Game archive admin | {% endblock %}
 {% block content %}
-<div class="wrap page narrow">
+<div class="wrap page">
   <p><a href="{{ url_for('admin' if g.user.is_admin else 'guest_panel') }}#crossword">&larr; {{ 'Admin' if g.user.is_admin else 'Guest' }}</a></p>
   <h1 class="page-title">Game archives</h1>
   <h2 class="page-title archive-admin-heading">Bokword archive</h2>

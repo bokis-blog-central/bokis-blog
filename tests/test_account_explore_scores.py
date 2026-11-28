@@ -143,6 +143,120 @@ class AccountExploreScoresTests(unittest.TestCase):
         self.assertEqual(self.execute("SELECT COUNT(*) FROM boknections_archive"), [(1,)])
         self.assertEqual(self.execute("SELECT version FROM boknections_state"), [(2,)])
 
+    def test_archiving_bokword_copies_attempts_and_completions(self):
+        player = self.add_user("Player")
+        solver = self.add_user("Solver")
+        later = self.add_user("Later")
+        first = self.blog.app.test_client()
+        second = self.blog.app.test_client()
+        self.login(first, player)
+        self.login(second, solver)
+        grid = "\n".join(["ABC" + "#" * 12] + ["#" * 15] * 14)
+        self.post(self.client, "/admin/crossword", grid=grid, clues='{"A-0-0":"Clue"}')
+        self.post(first, "/crossword/progress", version="1", answers='{"0":"A","2":"C"}')
+        self.post(second, "/crossword/solve", version="1", guess="ABC" + "#" * 222)
+        self.post(self.client, "/admin/crossword/archive")
+        page = first.get("/bokword-archive/1").get_data(as_text=True)
+        self.assertIn('"0": "A"', page)
+        self.assertIn('"2": "C"', page)
+        solved_page = second.get("/bokword-archive/1").get_data(as_text=True)
+        self.assertIn("Archive victory earned", solved_page)
+        self.assertIn("Solved!", solved_page)
+        self.post(first, "/archive/bokword/1/progress", answers='{"1":"B"}')
+        self.execute("INSERT INTO crossword_progress (user_id, puzzle_version, answers) VALUES (?, 1, ?)",
+                     (later, '{"0":"Z"}'))
+        self.post(self.client, "/admin/crossword/archive")
+        rows = self.execute("SELECT user_id, state, won FROM archive_progress WHERE game = 'bokword'")
+        states = {user_id: (json.loads(state), won) for user_id, state, won in rows}
+        self.assertEqual(states[player], ({"answers": {"1": "B"}}, 0))
+        self.assertEqual(states[later], ({"answers": {"0": "Z"}}, 0))
+        self.assertEqual(states[solver][1], 1)
+        self.post(self.client, "/admin/crossword/reset")
+        self.assertIn('"1": "B"', first.get("/bokword-archive/1").get_data(as_text=True))
+
+    def test_archiving_boknections_copies_saved_placements_and_attempts(self):
+        player = self.add_user("Player")
+        solver = self.add_user("Solver")
+        first = self.blog.app.test_client()
+        second = self.blog.app.test_client()
+        self.login(first, player)
+        self.login(second, solver)
+        form = {
+            f"cat{i}_{field}": value
+            for i in range(1, 5)
+            for field, value in [("title", f"Category {i}"),
+                                 *[(f"word{j}", f"word{i}{j}") for j in range(1, 4)]]
+        }
+        form["wild"] = "wildcard"
+        self.post(self.client, "/admin/boknections", **form)
+        self.post(self.client, "/admin/boknections/toggle", enabled="1")
+        placement = {"groups": [["word11", "word12", "word13"], ["word21", None, None]],
+                     "wild": "wildcard"}
+        self.assertEqual(self.post(first, "/boknections/progress", version="1",
+                                   state=json.dumps(placement)).status_code, 200)
+        result = self.post(first, "/boknections/check", placement=json.dumps(
+            {"groups": [placement["groups"][0]], "wild": "wildcard"}))
+        self.assertEqual(result.json["attempts_left"], 9)
+        self.assertIn('"word21"', first.get("/").get_data(as_text=True))
+        solve = {"groups": [[f"word{i}{j}" for j in range(1, 4)] for i in range(1, 5)],
+                 "wild": "wildcard"}
+        self.assertTrue(self.post(second, "/boknections/check", placement=json.dumps(solve)).json["solved"])
+        self.post(self.client, "/admin/boknections/archive")
+        page = first.get("/boknections-archive/1").get_data(as_text=True)
+        self.assertIn("Attempts left: 9 of 10.", page)
+        self.assertIn("Category 1", page)
+        self.assertIn('"word21"', page)
+        self.assertIn("Archive victory earned", second.get("/boknections-archive/1").get_data(as_text=True))
+        self.post(first, "/archive/boknections/1/reset")
+        form["wild"] = "newwildcard"
+        self.post(self.client, "/admin/boknections", **form)
+        state = json.loads(self.execute(
+            "SELECT state FROM archive_progress WHERE user_id = ? AND game = 'boknections'", (player,))[0][0])
+        self.assertEqual(state, {})
+        self.assertEqual(self.post(first, "/boknections/progress", version="1",
+                                   state=json.dumps(placement)).status_code, 409)
+
+    def test_archiving_hidden_bok_copies_cells_and_preserves_existing_attempt(self):
+        player = self.add_user("Player")
+        solver = self.add_user("Solver")
+        first = self.blog.app.test_client()
+        second = self.blog.app.test_client()
+        self.login(first, player)
+        self.login(second, solver)
+        self.post(self.client, "/admin/bokopsaraki", answer="A👩‍👩‍👧‍👦 Γ!", hint="Hint")
+        self.post(self.client, "/admin/bokopsaraki/toggle", enabled="1")
+        cells = [["", "👩‍👩‍👧‍👦"], ["Γ", ""]]
+        self.post(first, "/bokopsaraki/play", version="1", action="save", cells=json.dumps(cells))
+        self.post(second, "/bokopsaraki/play", version="1", action="check",
+                  cells=json.dumps([["A", "👩‍👩‍👧‍👦"], ["Γ", "!"]]))
+        self.post(self.client, "/admin/hidden-bok/archive")
+        page = first.get("/hidden-bok-archive/1").get_data(as_text=True)
+        self.assertEqual(re.findall(r'<input type="text" value="([^"]*)"[^>]*data-hidden-square', page),
+                         ["", "👩‍👩‍👧‍👦", "Γ", ""])
+        self.assertIn("Archive victory earned", second.get("/hidden-bok-archive/1").get_data(as_text=True))
+        self.post(first, "/archive/hidden-bok/1/reset")
+        self.post(self.client, "/admin/bokopsaraki", answer="Next", hint="Next hint")
+        state = json.loads(self.execute(
+            "SELECT state FROM archive_progress WHERE user_id = ? AND game = 'hidden-bok'", (player,))[0][0])
+        self.assertEqual(state, {})
+
+    def test_live_boknections_progress_validation_and_migration(self):
+        self.execute("ALTER TABLE boknections_progress DROP COLUMN placement")
+        self.blog.migrate_db()
+        form = {
+            f"cat{i}_{field}": value
+            for i in range(1, 5)
+            for field, value in [("title", f"Category {i}"),
+                                 *[(f"word{j}", f"word{i}{j}") for j in range(1, 4)]]
+        }
+        form["wild"] = "wildcard"
+        self.post(self.client, "/admin/boknections", **form)
+        self.post(self.client, "/admin/boknections/toggle", enabled="1")
+        invalid = {"groups": [["word11", "word11", None]], "wild": None}
+        self.assertEqual(self.post(self.client, "/boknections/progress", version="1",
+                                   state=json.dumps(invalid)).status_code, 400)
+        self.assertFalse(self.execute("SELECT * FROM boknections_progress"))
+
     def test_manual_archive_buttons_and_boknections_entry(self):
         page = self.client.get("/admin").get_data(as_text=True)
         self.assertIn("Add a past Boknections to the archive", page)
@@ -216,7 +330,8 @@ class AccountExploreScoresTests(unittest.TestCase):
             rows = self.execute(f"SELECT victors FROM {table}")
             self.assertEqual(len(rows), 1)
             self.assertEqual(set(json.loads(rows[0][0])), {"Winner", "Later"})
-        self.assertEqual(self.execute("SELECT won FROM archive_progress WHERE user_id = ?", (later,)), [(1,)])
+        self.assertEqual(self.execute(
+            "SELECT won FROM archive_progress WHERE user_id = ? AND game = 'hidden-bok'", (later,)), [(1,)])
         self.assertEqual(self.execute("SELECT boknections_victories FROM users WHERE id = ?", (winner,)), [(3,)])
         self.assertIsNone(self.execute("SELECT archive_id FROM boknections_state")[0][0])
         self.assertIsNone(self.execute("SELECT archive_id FROM hidden_bok_state")[0][0])
@@ -264,6 +379,75 @@ class AccountExploreScoresTests(unittest.TestCase):
         self.assertEqual(self.execute("SELECT answer FROM hidden_bok_archive"), [("Existing",)])
         self.assertEqual(json.loads(self.execute("SELECT puzzle FROM boknections_archive")[0][0])["wild"],
                          "wildcard")
+
+    def test_hidden_bok_archive_empty_and_populated_list(self):
+        page = self.client.get("/hidden-bok-archive").get_data(as_text=True)
+        self.assertIn('<p class="empty">No archived Hidden Bok puzzles yet.</p>', page)
+        self.assertNotIn('<ol class="post-list">', page)
+
+        self.add_user("Player")
+        self.execute(
+            "INSERT INTO hidden_bok_archive (answer, hint, victors, cleared_at) VALUES (?, ?, ?, ?)",
+            ("First", "A hint", json.dumps(["Player", "Former"]), "2024-01-01 12:00:00"))
+        self.execute(
+            "INSERT INTO hidden_bok_archive (answer, hint, victors, cleared_at) VALUES (?, ?, ?, ?)",
+            ("Second", "Another hint", json.dumps(["Player"]), "2024-02-01 12:00:00"))
+        page = self.client.get("/hidden-bok-archive").get_data(as_text=True)
+        self.assertNotIn("No archived Hidden Bok puzzles yet.", page)
+        self.assertLess(page.index('href="/hidden-bok-archive/2"'), page.index('href="/hidden-bok-archive/1"'))
+        self.assertIn('<time datetime="2024-02-01">', page)
+        self.assertIn("1 victor</li>", page)
+        self.assertIn("2 victors</li>", page)
+        entry = self.client.get("/hidden-bok-archive/1").get_data(as_text=True)
+        self.assertIn('<a href="/u/Player">Player</a>, Former', entry)
+        self.assertNotIn('href="/u/Former"', entry)
+
+    def test_archive_pages_use_wide_layout(self):
+        self.execute("INSERT INTO bokword_archive (solution, clues) VALUES (?, ?)",
+                     ("#" * 225, json.dumps({})))
+        puzzle = {"categories": [{"title": f"Category {i}", "words": [f"w{i}{j}" for j in range(3)]}
+                                 for i in range(4)], "wild": "wild"}
+        self.execute("INSERT INTO boknections_archive (puzzle) VALUES (?)", (json.dumps(puzzle),))
+        self.execute("INSERT INTO hidden_bok_archive (answer, hint) VALUES (?, ?)", ("Answer", "Hint"))
+        for path in ("/bokword-archive", "/boknections-archive", "/hidden-bok-archive",
+                     "/bokword-archive/1", "/boknections-archive/1", "/hidden-bok-archive/1",
+                     "/admin/archive"):
+            with self.subTest(path=path):
+                response = self.client.get(path)
+                self.assertEqual(response.status_code, 200)
+                self.assertIn('<div class="wrap page">', response.get_data(as_text=True))
+
+    def test_archive_sorting_and_date_filters_for_all_games(self):
+        puzzle = {"categories": [{"title": f"Category {i}", "words": [f"w{i}{j}" for j in range(3)]}
+                                 for i in range(4)], "wild": "wild"}
+        for date in ("2024-01-01", "2024-02-01", "2024-02-01", "2024-03-01"):
+            date += " 12:00:00"
+            self.execute("INSERT INTO bokword_archive (solution, clues, cleared_at) VALUES (?, ?, ?)",
+                         ("#" * 225, "{}", date))
+            self.execute("INSERT INTO boknections_archive (puzzle, cleared_at) VALUES (?, ?)",
+                         (json.dumps(puzzle), date))
+            self.execute("INSERT INTO hidden_bok_archive (answer, hint, cleared_at) VALUES (?, ?, ?)",
+                         ("Answer", "Hint", date))
+
+        for path in ("/bokword-archive", "/boknections-archive", "/hidden-bok-archive"):
+            with self.subTest(path=path):
+                def ids(query):
+                    page = self.client.get(path + query).get_data(as_text=True)
+                    return re.findall(r'href="' + path + r'/(\d+)"', page), page
+
+                self.assertEqual(ids("")[0], ["4", "3", "2", "1"])
+                oldest, page = ids("?sort=old")
+                self.assertEqual(oldest, ["1", "2", "3", "4"])
+                self.assertIn('<option value="old" selected>', page)
+                self.assertIn('name="sort" data-archive-sort', page)
+                self.assertNotIn(">Apply</button>", page)
+                filtered, page = ids("?sort=custom&from=2024-02-01&to=2024-02-01")
+                self.assertEqual(filtered, ["3", "2"])
+                self.assertIn('value="2024-02-01"', page)
+                self.assertIn('sort=custom&amp;from=2024-02-01&amp;to=2024-02-01', page)
+                self.assertEqual(ids("?sort=custom&from=2024-03-01")[0], ["4"])
+                self.assertEqual(ids("?sort=invalid&from=2024-03-01")[0], ["4", "3", "2", "1"])
+                self.assertEqual(ids("?sort=custom&from=invalid&to=2024-01-01")[0], ["1"])
 
     def test_manual_hidden_bok_archive_validation_and_permissions(self):
         self.post(self.client, "/admin/bokopsaraki", answer="Current", hint="Current hint")

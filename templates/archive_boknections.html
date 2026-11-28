@@ -1,14 +1,10 @@
 {% extends "base.html" %}
 {% block title %}Boknections archive | {% endblock %}
 {% block content %}
-<div class="wrap page narrow">
+<div class="wrap page">
   <h1 class="page-title">Boknections archive</h1>
   <p class="muted">Play past Boknections puzzles and see their original victors.</p>
-  <nav class="archive-tabs" aria-label="Game archives">
-    <a class="button secondary" href="{{ url_for('bokword_archive') }}">Bokword</a>
-    <a class="button secondary" href="{{ url_for('boknections_archive') }}">Boknections</a>
-    <a class="button secondary" href="{{ url_for('hidden_bok_archive') }}">Hidden Bok</a>
-  </nav>
+  {% include "_archive_controls.html" %}
   {% if entries %}
     <ol class="post-list">
       {% for e in entries %}
@@ -22,7 +18,7 @@
       {% endfor %}
     </ol>
   {% else %}
-    <p class="empty">No archived Boknections puzzles yet.</p>
+    <p class="empty">{% if sort == 'custom' and (date_from or date_to) %}No archived Boknections puzzles match.{% else %}No archived Boknections puzzles yet.{% endif %}</p>
   {% endif %}
 </div>
 {% endblock %}

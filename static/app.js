@@ -820,7 +820,7 @@ function initializeBoknections() {
     return { groups: current.groups.filter((group) => group.every(Boolean)), wild: current.wild };
   }
 
-  function refresh(save = true) {
+  function refresh(save = true, migrateLegacy = false) {
     const current = arrangement();
     checkButton.disabled = !current.groups.some((group) => group.every(Boolean)) && !current.wild;
     const placement = {
@@ -836,9 +836,11 @@ function initializeBoknections() {
       const response = await fetch(progressUrl, {
         method: "POST", credentials: "same-origin", keepalive: true,
         headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: new URLSearchParams({ csrf_token: root.dataset.csrf, state: JSON.stringify(placement) }),
+        body: new URLSearchParams({ csrf_token: root.dataset.csrf, state: JSON.stringify(placement),
+          version: root.dataset.version ?? "" }),
       });
       if (!response.ok) throw new Error("Could not save your placement.");
+      if (migrateLegacy) localStorage.removeItem(storageKey);
     });
     pendingSave.catch((error) => { status.textContent = error.message; });
   }
@@ -906,8 +908,13 @@ function initializeBoknections() {
   });
 
   // Put words back where the player left them before the page reloaded.
+  let migrateLegacy = false;
   try {
-    const saved = JSON.parse(progressUrl ? root.dataset.placement : localStorage.getItem(storageKey) ?? "null");
+    let saved = JSON.parse(progressUrl ? root.dataset.placement : "null");
+    if (!saved && root.dataset.version) {
+      saved = JSON.parse(localStorage.getItem(storageKey) ?? "null");
+      migrateLegacy = Boolean(saved);
+    }
     if (saved) {
       const byWord = new Map(tiles.map((tile) => [tile.dataset.word, tile]));
       const take = (word, slot) => {
@@ -917,16 +924,18 @@ function initializeBoknections() {
         slot.append(tile);
       };
       let groups = (saved.groups ?? []).map((g) => g.map((w) => byWord.has(w) ? w : null));
-      if (!progressUrl) groups = groups.filter((g) => g.some(Boolean));
+      if (migrateLegacy) groups = groups.filter((g) => g.some(Boolean));
       groups.slice(0, fields.length).forEach((group, index) => {
         group.forEach((word, position) => take(word, slotsOf(fields[index])[position]));
       });
       if (wildField && saved.wild) take(saved.wild, slotsOf(wildField)[0]);
     }
   } catch (error) {
-    localStorage.removeItem(storageKey);
+    migrateLegacy = false;
+    status.textContent = "Could not restore your saved placement.";
+    console.error("Could not restore Boknections placement:", error);
   }
-  refresh(false);
+  refresh(migrateLegacy, migrateLegacy);
 
   checkButton.addEventListener("click", async () => {
     checkButton.disabled = true;
@@ -1359,6 +1368,10 @@ function initializeArchiveFilter() {
   if (!sort || !dates) return;
   sort.addEventListener("change", () => {
     dates.hidden = sort.value !== "custom";
+    form.requestSubmit();
+  });
+  dates.querySelectorAll('input[type="date"]').forEach((input) => {
+    input.addEventListener("change", () => form.requestSubmit());
   });
 }
 

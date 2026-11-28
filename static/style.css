@@ -693,7 +693,8 @@ textarea { resize: vertical; line-height: 1.6; }
 .admin-block h2 { font-size: 1.35rem; margin-bottom: 0.5rem; }
 .score-admin-counters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
 .score-admin-counters input[type="number"] { background: var(--surface); color: var(--ink); }
-.archive-tabs { display: flex; flex-wrap: wrap; gap: 0.6rem; margin-bottom: 1.5rem; }
+.archive-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem 1.25rem; margin-bottom: 1.5rem; }
+.archive-tabs { display: flex; flex-wrap: wrap; gap: 0.6rem; }
 .archive-admin-entry { padding-block: 1rem; }
 .archive-admin-entry summary { cursor: pointer; font: 700 1.2rem var(--font-display); }
 .archive-admin-content { padding-top: 1rem; }
@@ -721,9 +722,9 @@ textarea { resize: vertical; line-height: 1.6; }
 .guest-badge { display: inline-block; width: 0.6em; height: 0.6em; background: #2E9E4F; margin-left: 0.3em; vertical-align: baseline; }
 .guest-badge-boknections { border-radius: 50%; background: #2878C8; }
 
-/* ---------- Bokword archive filter ---------- */
+/* ---------- Archive filter ---------- */
 
-.archive-filter { display: grid; gap: 0.75rem; margin-bottom: 1rem; }
+.archive-filter { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; }
 .archive-filter-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; }
 .archive-filter-row[hidden] { display: none; }
 .archive-filter label { font-family: var(--font-display); font-weight: 600; }
