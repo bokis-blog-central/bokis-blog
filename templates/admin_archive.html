@@ -117,6 +117,19 @@
 
   <h2 class="page-title archive-admin-heading">Hidden Bok archive</h2>
   <p class="help">Hidden Bok puzzles are archived when replaced. <a href="{{ url_for('hidden_bok_archive') }}">View the archive</a>.</p>
+  {% for e in hidden_bok_entries %}
+    <details class="admin-block archive-admin-entry" id="hidden-bok-entry-{{ e.id }}">
+      <summary>Hidden Bok cleared {{ e.cleared_at|date }}</summary>
+      <div class="archive-admin-content">
+        <p class="help">Answer: {{ e.answer }}</p>
+        <p><a href="{{ url_for('hidden_bok_archive_entry', entry_id=e.id) }}">View entry</a></p>
+        <form method="post" action="{{ url_for('admin_hidden_bok_archive_delete', entry_id=e.id) }}" class="inline-form">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <button class="button danger" type="submit">Remove from archive</button>
+        </form>
+      </div>
+    </details>
+  {% else %}<p class="empty">The Hidden Bok archive is empty.</p>{% endfor %}
   <details class="admin-block archive-admin-entry" id="add-hidden-bok" {% if request.args.get('add') == 'hidden-bok' %}open{% endif %}>
     <summary>Add a Hidden Bok manually</summary>
     <div class="archive-admin-content">

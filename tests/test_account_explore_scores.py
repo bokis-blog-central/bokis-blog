@@ -402,6 +402,34 @@ class AccountExploreScoresTests(unittest.TestCase):
         self.assertIn('<a href="/u/Player">Player</a>, Former', entry)
         self.assertNotIn('href="/u/Former"', entry)
 
+    def test_admin_can_delete_hidden_bok_archive_without_affecting_live_game(self):
+        player = self.add_user("Player")
+        client = self.blog.app.test_client()
+        self.login(client, player)
+        self.post(self.client, "/admin/bokopsaraki", answer="Current", hint="A clue")
+        self.post(self.client, "/admin/bokopsaraki/toggle", enabled="1")
+        self.post(client, "/bokopsaraki/play", version="1", action="save", answer="Cur")
+        self.post(self.client, "/admin/hidden-bok/archive")
+        self.execute("INSERT INTO hidden_bok_archive (answer, hint) VALUES (?, ?)", ("Past", "Old clue"))
+        self.execute("INSERT INTO archive_progress (user_id, game, entry_id, state, won) "
+                     "VALUES (?, 'bokword', 1, '{}', 0)", (player,))
+        page = self.client.get("/admin/archive").get_data(as_text=True)
+        self.assertTrue('action="/admin/archive/hidden-bok/1/delete"' in page)
+        self.assertTrue('action="/admin/archive/hidden-bok/2/delete"' in page)
+        self.assertEqual(self.post(client, "/admin/archive/hidden-bok/1/delete").status_code, 403)
+        self.assertEqual(self.client.post("/admin/archive/hidden-bok/1/delete").status_code, 400)
+        self.assertEqual(self.post(self.client, "/admin/archive/hidden-bok/999/delete").status_code, 404)
+        self.assertEqual(self.post(self.client, "/admin/archive/hidden-bok/1/delete").status_code, 302)
+        self.assertEqual(self.client.get("/hidden-bok-archive/1").status_code, 404)
+        self.assertEqual(self.execute("SELECT id FROM hidden_bok_archive"), [(2,)])
+        self.assertEqual(self.execute("SELECT game FROM archive_progress WHERE user_id = ?", (player,)),
+                         [("bokword",)])
+        self.assertEqual(self.execute("SELECT answer, archive_id FROM hidden_bok_state"), [("Current", None)])
+        self.assertEqual(self.execute("SELECT answer FROM hidden_bok_progress WHERE user_id = ?", (player,)),
+                         [("Cur",)])
+        self.post(self.client, "/admin/hidden-bok/archive")
+        self.assertEqual(self.execute("SELECT COUNT(*) FROM hidden_bok_archive"), [(2,)])
+
     def test_archive_pages_use_wide_layout(self):
         self.execute("INSERT INTO bokword_archive (solution, clues) VALUES (?, ?)",
                      ("#" * 225, json.dumps({})))

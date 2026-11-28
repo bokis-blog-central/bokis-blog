@@ -69,7 +69,8 @@ A small multi-user blog built with Flask and SQLite.
   including completed games, unless that player already has an archive attempt.
   Boknections placements previously stored in a browser are copied to the account
   when the player next opens the current puzzle. Admins can add current puzzles and manually add past puzzles
-  for all three games, and edit Bokword and Boknections archive entries. Adding
+  for all three games, edit Bokword and Boknections archive entries, and remove
+  entries from any archive. Adding
   a current Boknections or Hidden Bok preserves its progress; later solvers are
   added to the same archive entry when it is added again or replaced.
 

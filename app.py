@@ -3100,8 +3100,12 @@ def admin_archive():
         "victors": "\n".join(json.loads(row["victors"])),
         "cleared_at": row["cleared_at"], "position": row["position"],
     } for row in boknections_rows]
+    hidden_bok_entries = db().execute(
+        "SELECT id, answer, cleared_at FROM hidden_bok_archive "
+        "ORDER BY cleared_at DESC, id DESC").fetchall()
     return render_template("admin_archive.html", entries=entries,
-                           boknections_entries=boknections_entries)
+                           boknections_entries=boknections_entries,
+                           hidden_bok_entries=hidden_bok_entries)
 
 
 @app.post("/admin/archive/add")
@@ -3217,6 +3221,18 @@ def admin_hidden_bok_archive_add():
     db().commit()
     flash("Hidden Bok added to the archive.", "ok")
     return redirect(url_for("admin_archive", add="hidden-bok", _anchor="add-hidden-bok"))
+
+
+@app.post("/admin/archive/hidden-bok/<int:entry_id>/delete")
+@admin_required
+def admin_hidden_bok_archive_delete(entry_id):
+    db().execute("BEGIN IMMEDIATE")
+    archive_puzzle("hidden-bok", entry_id)
+    db().execute("DELETE FROM archive_progress WHERE game = 'hidden-bok' AND entry_id = ?", (entry_id,))
+    db().execute("DELETE FROM hidden_bok_archive WHERE id = ?", (entry_id,))
+    db().commit()
+    flash("Hidden Bok removed from the archive.", "ok")
+    return redirect(url_for("admin_archive"))
 
 
 @app.post("/admin/archive/boknections/<int:entry_id>/update")
