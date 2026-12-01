@@ -4,7 +4,7 @@
     <form method="post" action="{{ url_for('admin_toggle_boknections') }}" class="actions">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <input type="hidden" name="enabled" value="{{ '0' if boknections_on else '1' }}">
-      <p class="help"><strong>Status:</strong> {{ 'Shown on the home page' if boknections_on else 'Hidden' }}.</p>
+      <p class="help"><strong>Status:</strong> {{ 'Shown on the Games page' if boknections_on else 'Hidden' }}.</p>
       <button class="button {{ 'secondary' if boknections_on else '' }}" type="submit">{{ 'Disable game' if boknections_on else 'Enable game' }}</button>
     </form>
     <form method="post" action="{{ url_for('admin_save_boknections') }}" class="stack">

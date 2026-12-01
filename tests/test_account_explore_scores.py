@@ -1,4 +1,5 @@
 import importlib
+import io
 import json
 import os
 import re
@@ -111,6 +112,11 @@ class AccountExploreScoresTests(unittest.TestCase):
         self.assertNotIn('href="/scores?game=boknections"', page)
         self.assertNotIn('href="/scores?game=bokopsaraki"', page)
 
+    def test_games_navigation_precedes_page_content(self):
+        for path, heading in (("/games", "Games"), ("/scores", "Scores")):
+            page = self.client.get(path).get_data(as_text=True)
+            self.assertLess(page.index('aria-label="Games"'), page.index(f'<h1 class="page-title">{heading}</h1>'))
+
     def test_replacing_boknections_archives_old_puzzle_and_victors(self):
         winner = self.add_user("Winner", connections=3)
         player = self.add_user("Player")
@@ -197,7 +203,7 @@ class AccountExploreScoresTests(unittest.TestCase):
         result = self.post(first, "/boknections/check", placement=json.dumps(
             {"groups": [placement["groups"][0]], "wild": "wildcard"}))
         self.assertEqual(result.json["attempts_left"], 9)
-        self.assertIn('"word21"', first.get("/").get_data(as_text=True))
+        self.assertIn('"word21"', first.get("/games").get_data(as_text=True))
         solve = {"groups": [[f"word{i}{j}" for j in range(1, 4)] for i in range(1, 5)],
                  "wild": "wildcard"}
         self.assertTrue(self.post(second, "/boknections/check", placement=json.dumps(solve)).json["solved"])
@@ -532,6 +538,31 @@ class AccountExploreScoresTests(unittest.TestCase):
         profile = self.client.get("/u/Player00").get_data(as_text=True)
         self.assertIn("Player00", profile)
 
+    def test_explore_custom_user_page_size_keeps_pagination_independent(self):
+        for i in range(25):
+            user_id = self.add_user(f"Player{i:02}")
+            self.execute("INSERT INTO posts (user_id, title, body) VALUES (?, ?, ?)",
+                         (user_id, f"Player post {i}", "body"))
+        page = self.client.get(
+            "/explore?q=Player&type=all&sort=liked&page=2&user_page=2&user_per_page=12"
+        ).get_data(as_text=True)
+        users_section = page.split('data-user-pagination', 1)[1]
+        self.assertIn("/u/Player12", users_section)
+        self.assertNotIn("/u/Player11", users_section)
+        self.assertIn("user_per_page=12", page)
+        self.assertIn("user_page=2", page)
+        self.assertIn("page=2", page)
+        first = self.client.get("/explore?type=all&user_per_page=12").get_data(as_text=True)
+        posts_section = first.split("data-explore-posts", 1)[1].split("</section>", 1)[0]
+        next_post_page = re.search(r'<a href="([^"]+)" rel="next">Older</a>', posts_section)
+        self.assertIsNotNone(next_post_page)
+        self.assertNotIn("user_per_page", next_post_page.group(1))
+        limited = self.client.get("/explore?type=users&user_per_page=0").get_data(as_text=True)
+        self.assertIn("Page 1 of 26", limited)
+        limited = self.client.get("/explore?type=users&user_per_page=999").get_data(as_text=True)
+        self.assertIn("/u/Player24", limited)
+        self.assertNotIn('aria-label="User pagination"', limited)
+
     def test_admin_deletion_transfers_content_and_invalidates_reused_id(self):
         target_id = self.add_user("Target", avatar="avatar.png")
         other_id = self.add_user("Other")
@@ -702,7 +733,7 @@ class AccountExploreScoresTests(unittest.TestCase):
         self.assertEqual(by_key["A-0-0"]["lengths"], "4")
 
     def test_post_formatting_escapes_html_and_keeps_plain_comments(self):
-        body = '[b]Bold [u]under[/u][/b]\n\n<script>alert(1)</script>'
+        body = '[b]Bold [u]under[/u][/b] [i]italic[/i] [s]strike[/s]\n\n<script>alert(1)</script>'
         self.execute("INSERT INTO posts (user_id, title, body) VALUES (?, ?, ?)",
                      (self.admin_id, "Formatted", body))
         post_id = self.execute("SELECT id FROM posts WHERE title = 'Formatted'")[0][0]
@@ -710,11 +741,261 @@ class AccountExploreScoresTests(unittest.TestCase):
                      (self.admin_id, post_id, "[b]plain comment[/b]"))
         page = self.client.get(f"/post/{post_id}").get_data(as_text=True)
         self.assertIn("<strong>Bold <u>under</u></strong>", page)
+        self.assertIn("<em>italic</em> <s>strike</s>", page)
         self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", page)
         self.assertIn("[b]plain comment[/b]", page)
         self.assertIn('data-format-tag="b"', self.client.get("/new").get_data(as_text=True))
+        self.assertIn('data-format-tag="i"', self.client.get("/new").get_data(as_text=True))
+        self.assertIn('data-format-tag="s"', self.client.get("/new").get_data(as_text=True))
         self.assertEqual(self.blog.excerpt_filter("[b]Bold[/b] text"), "Bold text")
         self.assertIn("[b]unclosed", str(self.blog.formatted_paragraphs("[b]unclosed")))
+
+    def test_home_post_sections_and_games_are_separate(self):
+        self.execute("INSERT INTO posts (user_id, title, body) VALUES (?, 'Short', 'one')", (self.admin_id,))
+        self.execute("INSERT INTO posts (user_id, title, body) VALUES (?, 'Longest', '[i]one two three[/i]')", (self.admin_id,))
+        post_id = self.execute("SELECT id FROM posts WHERE title = 'Short'")[0][0]
+        self.post(self.client, "/admin/featured", post_id=str(post_id))
+        page = self.client.get("/").get_data(as_text=True)
+        self.assertLess(page.index("Featured this week"), page.index("Most to say this week:"))
+        self.assertLess(page.index("Most to say this week:"), page.index("Most liked this week"))
+        self.assertNotIn("The post with the most words published in the last 7 days.", page)
+        self.assertLess(page.index("Most liked this week"), page.index("Latest post from Boki"))
+        self.assertIn("Longest", page)
+        self.assertNotIn('id="bokword"', page)
+        games = self.client.get("/games").get_data(as_text=True)
+        self.assertIn('id="bokword"', games)
+        self.assertIn('href="/scores"', games)
+
+    def test_post_of_week_uses_recent_published_posts_and_word_count(self):
+        self.execute(
+            "INSERT INTO posts (user_id, title, body, created_at) VALUES "
+            "(?, 'Old longest', 'one two three four five six', datetime('now', '-7 days', '-1 second')), "
+            "(?, 'Recent winner', '[i]one two three[/i]', datetime('now', '-6 days')), "
+            "(?, 'Recent shorter', 'one two', datetime('now', '-1 day')), "
+            "(?, 'Future post', 'one two three four five six seven', datetime('now', '+1 day'))",
+            (self.admin_id,) * 4)
+        page = self.client.get("/").get_data(as_text=True)
+        section = page.split('id="longest-title"', 1)[1].split("</section>", 1)[0]
+        self.assertIn("Recent winner", section)
+        self.assertNotIn("Old longest", section)
+        self.assertNotIn("Future post", section)
+        self.execute("UPDATE posts SET created_at = datetime('now', '-8 days')")
+        page = self.client.get("/").get_data(as_text=True)
+        section = page.split('id="longest-title"', 1)[1].split("</section>", 1)[0]
+        self.assertIn("No posts have been published in the last 7 days.", section)
+
+    def test_explore_post_list_shows_metadata_without_body_preview(self):
+        self.execute("INSERT INTO posts (user_id, title, body) VALUES (?, ?, ?)",
+                     (self.admin_id, "Distinctive title", "Unique preview text"))
+        for path in ("/explore", "/explore?q=Distinctive"):
+            page = self.client.get(path).get_data(as_text=True)
+            self.assertIn("Distinctive title", page)
+            self.assertNotIn("Unique preview text", page)
+            title = page.index("Distinctive title")
+            self.assertLess(title, page.index('href="/u/Admin"', title))
+            self.assertLess(title, page.index("<time", title))
+            self.assertIn("3 words", page)
+            self.assertIn("0 comments", page)
+        profile = self.client.get("/u/Admin").get_data(as_text=True)
+        self.assertIn("Unique preview text", profile)
+
+    def test_notification_bell_shows_unread_count_next_to_title(self):
+        self.execute("INSERT INTO notifications (user_id, message, link) VALUES (?, ?, ?)",
+                     (self.admin_id, "New notification", "/"))
+        page = self.client.get("/").get_data(as_text=True)
+        self.assertRegex(page, r'site-title.*?</a>\s*<a class="notification-bell"')
+        self.assertIn('aria-label="Notifications, 1 unread"', page)
+        self.assertIn('class="notification-count" aria-hidden="true">1</span>', page)
+        page = self.client.get("/notifications").get_data(as_text=True)
+        self.assertIn('aria-label="Notifications"', page)
+        self.assertIn('aria-current="page"', page)
+        self.assertNotIn('class="notification-count"', page)
+        guest_page = self.blog.app.test_client().get("/").get_data(as_text=True)
+        self.assertNotIn('class="notification-bell"', guest_page)
+
+    def test_admin_icon_next_to_bell_is_only_visible_to_admins(self):
+        page = self.client.get("/").get_data(as_text=True)
+        self.assertRegex(page, r'(?s)class="notification-bell".*?</a>\s*<a class="admin-icon" href="/admin" aria-label="Admin"')
+        header = page.split("</header>", 1)[0]
+        self.assertEqual(header.count('href="/admin"'), 1)
+        admin_page = self.client.get("/admin").get_data(as_text=True)
+        self.assertRegex(admin_page, r'<a class="admin-icon"[^>]*aria-current="page"')
+        other = self.blog.app.test_client()
+        self.login(other, self.add_user("Regular"))
+        self.assertNotIn('class="admin-icon"', other.get("/").get_data(as_text=True))
+        self.assertEqual(other.get("/admin").status_code, 403)
+        self.assertNotIn('class="admin-icon"', self.blog.app.test_client().get("/").get_data(as_text=True))
+
+    def test_profile_follower_count_tracks_follows_and_unfollows(self):
+        author = self.add_user("Author")
+        follower = self.add_user("Follower")
+        second = self.add_user("Second")
+        writer = self.blog.app.test_client()
+        reader = self.blog.app.test_client()
+        other = self.blog.app.test_client()
+        self.login(writer, author)
+        self.login(reader, follower)
+        self.login(other, second)
+        self.assertIn("0 followers", writer.get("/u/Author").get_data(as_text=True))
+        self.post(reader, "/u/Author/follow")
+        self.assertIn("1 follower.", writer.get("/u/Author").get_data(as_text=True))
+        self.assertIn("1 follower.", reader.get("/u/Author").get_data(as_text=True))
+        self.post(other, "/u/Author/follow")
+        self.assertIn("2 followers", writer.get("/u/Author").get_data(as_text=True))
+        self.post(reader, "/u/Author/follow")
+        self.assertIn("1 follower.", writer.get("/u/Author").get_data(as_text=True))
+        self.assertIn("0 followers", other.get("/u/Follower").get_data(as_text=True))
+
+    def test_follow_comment_likes_and_notifications(self):
+        author = self.add_user("Author")
+        follower = self.add_user("Follower")
+        writer = self.blog.app.test_client()
+        reader = self.blog.app.test_client()
+        self.login(writer, author)
+        self.login(reader, follower)
+        self.post(reader, "/u/Author/follow")
+        self.assertIn("Unfollow", reader.get("/u/Author").get_data(as_text=True))
+        form = dict(title="New post", body="body", text_color="#123456", title_color="#123456",
+                    background_color="#123456", accent_color="#123456", surface_color="#123456",
+                    button_text_color="#123456")
+        response = self.post(writer, "/new", **form)
+        post_id = self.execute("SELECT id FROM posts WHERE title = 'New post'")[0][0]
+        self.assertEqual(response.status_code, 302)
+        self.assertIn("published a new post", reader.get("/notifications").get_data(as_text=True))
+        self.assertEqual(self.execute("SELECT is_read FROM notifications WHERE user_id = ?", (follower,)), [(1,)])
+        self.post(reader, f"/post/{post_id}/like")
+        self.post(reader, f"/post/{post_id}/comments", body="hello")
+        comment_id = self.execute("SELECT id FROM comments WHERE post_id = ?", (post_id,))[0][0]
+        self.post(writer, f"/comment/{comment_id}/like")
+        self.post(writer, f"/post/{post_id}/comments", body="reply", parent_id=str(comment_id))
+        self.assertIn("liked your post", writer.get("/notifications").get_data(as_text=True))
+        notifications = reader.get("/notifications").get_data(as_text=True)
+        self.assertIn("commented on your post", writer.get("/notifications").get_data(as_text=True))
+        self.assertIn("liked your comment", notifications)
+        self.assertIn("replied to your comment", notifications)
+        page = writer.get(f"/post/{post_id}").get_data(as_text=True)
+        self.assertIn("Unlike (1)", page)
+        self.post(writer, f"/comment/{comment_id}/like")
+        self.assertEqual(self.execute("SELECT COUNT(*) FROM comment_likes"), [(0,)])
+        self.post(reader, "/u/Author/follow")
+        self.post(writer, "/new", **{**form, "title": "Another"})
+        self.assertEqual(self.execute("SELECT COUNT(*) FROM notifications WHERE user_id = ? AND message LIKE '%published%'", (follower,)), [(1,)])
+        self.assertEqual(self.post(writer, "/u/Author/follow").status_code, 400)
+
+    def test_feature_and_new_game_notifications_only_on_changes(self):
+        user = self.add_user("Player")
+        self.execute("INSERT INTO posts (user_id, title, body) VALUES (?, 'Feature', 'body')", (self.admin_id,))
+        post_id = self.execute("SELECT id FROM posts WHERE title = 'Feature'")[0][0]
+        self.post(self.client, "/admin/featured", post_id=str(post_id))
+        self.post(self.client, "/admin/featured", post_id=str(post_id))
+        self.post(self.client, "/admin/bokopsaraki", answer="cat", hint="hint")
+        self.post(self.client, "/admin/bokopsaraki", answer="cat", hint="different hint")
+        self.post(self.client, "/admin/bokopsaraki", answer="dog", hint="hint")
+        messages = self.execute("SELECT message FROM notifications WHERE user_id = ?", (user,))
+        self.assertEqual(sum("featured" in m[0] for m in messages), 1)
+        self.assertEqual(sum("Hidden Bok" in m[0] for m in messages), 2)
+
+    def test_new_followers_and_own_interactions_notify_the_owner(self):
+        author = self.add_user("Author")
+        follower = self.add_user("Follower")
+        writer = self.blog.app.test_client()
+        reader = self.blog.app.test_client()
+        self.login(writer, author)
+        self.login(reader, follower)
+        self.post(reader, "/u/Author/follow")
+        self.post(reader, "/u/Author/follow")
+        messages = self.execute("SELECT message, link FROM notifications WHERE user_id = ?", (author,))
+        self.assertEqual(messages, [("Follower started following you.", "/u/Follower")])
+        self.execute("INSERT INTO posts (user_id, title, body) VALUES (?, 'Own post', 'body')", (author,))
+        post_id = self.execute("SELECT id FROM posts WHERE title = 'Own post'")[0][0]
+        self.post(writer, f"/post/{post_id}/like")
+        self.post(writer, f"/post/{post_id}/comments", body="Own comment")
+        comment_id = self.execute("SELECT id FROM comments WHERE post_id = ?", (post_id,))[0][0]
+        self.post(writer, f"/comment/{comment_id}/like")
+        self.post(writer, f"/post/{post_id}/comments", body="Own reply", parent_id=str(comment_id))
+        messages = [row[0] for row in self.execute(
+            "SELECT message FROM notifications WHERE user_id = ?", (author,))]
+        self.assertTrue(any("liked your post" in message for message in messages))
+        self.assertTrue(any("commented on your post" in message for message in messages))
+        self.assertTrue(any("liked your comment" in message for message in messages))
+        self.assertTrue(any("replied to your comment" in message for message in messages))
+
+    def test_new_games_and_featured_posts_notify_all_accounts(self):
+        player = self.add_user("Player")
+        grid = "\n".join(["ABC" + "#" * 12] + ["#" * 15] * 14)
+        crossword = {"grid": grid, "clues": '{"A-0-0":"Clue"}'}
+        self.post(self.client, "/admin/crossword", **crossword)
+        self.post(self.client, "/admin/crossword", **crossword)
+        self.post(self.client, "/admin/crossword", grid=grid, clues='{"A-0-0":"Changed clue"}')
+        self.post(self.client, "/admin/crossword", grid=grid.replace("ABC", "DEF"), clues=crossword["clues"])
+        self.post(self.client, "/admin/bokopsaraki", answer="cat", hint="hint")
+        form = {
+            f"cat{i}_{field}": value
+            for i in range(1, 5)
+            for field, value in [("title", f"Category {i}"),
+                                 *[(f"word{j}", f"word{i}{j}") for j in range(1, 4)]]
+        }
+        form["wild"] = "wildcard"
+        self.post(self.client, "/admin/boknections", **form)
+        self.post(self.client, "/admin/boknections", **form)
+        self.post(self.client, "/admin/boknections", **{**form, "wild": "newwild"})
+        self.execute("INSERT INTO posts (user_id, title, body) VALUES (?, 'Feature', 'body')", (self.admin_id,))
+        post_id = self.execute("SELECT id FROM posts WHERE title = 'Feature'")[0][0]
+        self.post(self.client, "/admin/featured", post_id=str(post_id))
+        self.post(self.client, "/admin/featured", post_id=str(post_id))
+        for user_id in (self.admin_id, player):
+            messages = [row[0] for row in self.execute(
+                "SELECT message FROM notifications WHERE user_id = ?", (user_id,))]
+            self.assertEqual(sum("Bokword" in message for message in messages), 2)
+            self.assertEqual(sum("Boknections" in message for message in messages), 2)
+            self.assertEqual(sum("Hidden Bok" in message for message in messages), 1)
+            self.assertEqual(sum("featured post" in message for message in messages), 1)
+
+    def test_unread_notification_count_is_private_and_does_not_mark_read(self):
+        user = self.add_user("Player")
+        other = self.blog.app.test_client()
+        self.login(other, user)
+        self.execute("INSERT INTO notifications (user_id, message, link) VALUES (?, 'one', '/'), (?, 'two', '/')",
+                     (self.admin_id, user))
+        response = self.client.get("/notifications/unread")
+        self.assertEqual(response.json, {"unread": 1})
+        self.assertIn("no-store", response.headers["Cache-Control"])
+        self.assertEqual(other.get("/notifications/unread").json, {"unread": 1})
+        self.assertNotEqual(self.blog.app.test_client().get("/notifications/unread").status_code, 200)
+        self.client.get("/notifications")
+        self.assertEqual(self.client.get("/notifications/unread").json, {"unread": 0})
+        self.assertEqual(other.get("/notifications/unread").json, {"unread": 1})
+
+    def test_video_links_are_validated_and_rendered(self):
+        form = dict(title="Video", body="body", text_color="#123456", title_color="#123456",
+                    background_color="#123456", accent_color="#123456", surface_color="#123456",
+                    button_text_color="#123456")
+        for value, expected in [
+            ("https://youtu.be/abcdefghijk", "https://www.youtube-nocookie.com/embed/abcdefghijk"),
+            ("https://vimeo.com/123", "https://player.vimeo.com/video/123"),
+            ("https://example.com/movie.webm", "https://example.com/movie.webm"),
+        ]:
+            response = self.post(self.client, "/new", **form, video_url=value)
+            self.assertEqual(response.status_code, 302)
+            self.assertIn(expected, self.client.get(response.location).get_data(as_text=True))
+        response = self.post(self.client, "/new", **form, video_url="https://youtube.com.evil.test/watch?v=abcdefghijk")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("Use a YouTube, Vimeo", response.get_data(as_text=True))
+        self.assertEqual(self.execute("SELECT COUNT(*) FROM posts WHERE title = 'Video'"), [(3,)])
+
+    def test_gif_attachments_work_for_posts_and_comments(self):
+        form = dict(title="GIF post", body="body", text_color="#123456", title_color="#123456",
+                    background_color="#123456", accent_color="#123456", surface_color="#123456",
+                    button_text_color="#123456")
+        response = self.post(self.client, "/new", **form, image=(io.BytesIO(b"GIF89atest"), "animation.gif"))
+        self.assertEqual(response.status_code, 302)
+        post_id = self.execute("SELECT id FROM posts WHERE title = 'GIF post'")[0][0]
+        self.post(self.client, f"/post/{post_id}/comments", body="",
+                  image=(io.BytesIO(b"GIF89atest"), "comment.gif"))
+        page = self.client.get(f"/post/{post_id}").get_data(as_text=True)
+        self.assertIn("Image for GIF post", page)
+        self.assertIn("Image attached to comment", page)
+        self.assertTrue(self.execute("SELECT image FROM comments WHERE post_id = ?", (post_id,))[0][0].endswith(".gif"))
 
     def test_crossword_edits_keep_per_user_inputs_until_reset(self):
         player = self.add_user("Player")
@@ -736,8 +1017,8 @@ class AccountExploreScoresTests(unittest.TestCase):
         self.assertTrue(response.json["solved"])
         publish("AB#", "Revised")
         self.assertEqual(self.execute("SELECT version FROM crossword_state"), [(1,)])
-        self.assertIn('"2": "C"', first.get("/").get_data(as_text=True))
-        self.assertIn('"2": "C"', second.get("/").get_data(as_text=True))
+        self.assertIn('"2": "C"', first.get("/games").get_data(as_text=True))
+        self.assertIn('"2": "C"', second.get("/games").get_data(as_text=True))
         revised = "AB" + "#" * 223
         response = second.post("/crossword/solve", data={"csrf_token": "test-csrf",
                                "version": "1", "guess": revised}, headers={"Accept": "application/json"})
@@ -747,7 +1028,7 @@ class AccountExploreScoresTests(unittest.TestCase):
         stored = json.loads(self.execute("SELECT answers FROM crossword_progress WHERE user_id = ?", (player,))[0][0])
         self.assertEqual(stored, {"0": "A", "2": "C"})
         publish("ABC", "Restored")
-        self.assertIn('"2": "C"', first.get("/").get_data(as_text=True))
+        self.assertIn('"2": "C"', first.get("/games").get_data(as_text=True))
         self.post(first, "/crossword/progress", version="1", answers='{"0":"A"}', displayed="[0, 1]")
         self.assertEqual(json.loads(self.execute(
             "SELECT answers FROM crossword_progress WHERE user_id = ?", (player,))[0][0]),
@@ -768,7 +1049,7 @@ class AccountExploreScoresTests(unittest.TestCase):
         self.post(self.client, "/admin/crossword", grid=changed, clues='{"A-0-0":"Clue"}')
         client = self.blog.app.test_client()
         self.login(client, solver)
-        page = client.get("/").get_data(as_text=True)
+        page = client.get("/games").get_data(as_text=True)
         self.assertIn('"2": "C"', page)
         self.assertIn("Check answers", page)
 
@@ -784,33 +1065,33 @@ class AccountExploreScoresTests(unittest.TestCase):
         self.post(self.client, "/admin/bokopsaraki", answer="Answer", hint=primary, alternate_hint=alternate)
         self.post(self.client, "/admin/bokopsaraki/toggle", enabled="1")
         self.post(client, "/bokopsaraki/play", version="1", action="save", answer="An")
-        page = client.get("/").get_data(as_text=True)
+        page = client.get("/games").get_data(as_text=True)
         self.assertIn("<strong>First</strong> <u>hint</u>", page)
         self.assertNotIn("<em>Second</em>", page)
         self.assertNotIn("data-hidden-hint-form", page)
         self.assertEqual(self.post(client, "/hidden-bok/hint", version="1", enabled="1").status_code, 409)
         self.assertEqual(self.post(client, "/admin/hidden-bok/hint").status_code, 403)
         self.post(self.client, "/admin/hidden-bok/hint")
-        page = client.get("/").get_data(as_text=True)
+        page = client.get("/games").get_data(as_text=True)
         self.assertIn("<em>Second</em> <s>hint</s> &lt;script&gt;bad&lt;/script&gt;", page)
         self.assertRegex(page, r'data-alternate-hint\s+hidden')
         self.assertEqual(self.post(client, "/hidden-bok/hint", version="1", enabled="1").status_code, 302)
-        page = client.get("/").get_data(as_text=True)
+        page = client.get("/games").get_data(as_text=True)
         self.assertRegex(page, r'data-primary-hint\s+hidden')
-        self.assertRegex(other.get("/").get_data(as_text=True), r'data-alternate-hint\s+hidden')
+        self.assertRegex(other.get("/games").get_data(as_text=True), r'data-alternate-hint\s+hidden')
         self.assertIn('value="A"', page)
         self.assertEqual(self.execute("SELECT version FROM hidden_bok_state"), [(1,)])
         self.post(self.client, "/admin/hidden-bok/hint")
-        page = client.get("/").get_data(as_text=True)
+        page = client.get("/games").get_data(as_text=True)
         self.assertIn("<strong>First</strong>", page)
         self.assertNotIn("<em>Second</em>", page)
         self.assertEqual(self.post(client, "/hidden-bok/hint", version="1", enabled="1").status_code, 409)
         self.post(self.client, "/admin/hidden-bok/hint")
-        self.assertRegex(client.get("/").get_data(as_text=True), r'data-primary-hint\s+hidden')
+        self.assertRegex(client.get("/games").get_data(as_text=True), r'data-primary-hint\s+hidden')
         response = client.post("/hidden-bok/hint", data={"csrf_token": "test-csrf",
                                "version": "1", "enabled": "0"}, headers={"Accept": "application/json"})
         self.assertEqual(response.json, {"enabled": False})
-        self.assertRegex(client.get("/").get_data(as_text=True), r'data-alternate-hint\s+hidden')
+        self.assertRegex(client.get("/games").get_data(as_text=True), r'data-alternate-hint\s+hidden')
         self.assertEqual(self.post(client, "/hidden-bok/hint", version="1", enabled="invalid").status_code, 400)
         self.assertEqual(self.post(client, "/hidden-bok/hint", version="2", enabled="1").status_code, 409)
         self.post(self.client, "/admin/bokopsaraki", answer="Answer", hint="Changed", alternate_hint=alternate)
@@ -839,12 +1120,12 @@ class AccountExploreScoresTests(unittest.TestCase):
         self.assertEqual(self.post(client, "/admin/bokopsaraki", answer=answer, hint=hint).status_code, 403)
         self.post(self.client, "/admin/bokopsaraki", answer=answer, hint=hint)
         self.post(self.client, "/admin/bokopsaraki/toggle", enabled="1")
-        page = client.get("/").get_data(as_text=True)
+        page = client.get("/games").get_data(as_text=True)
         self.assertNotIn(answer, page)
         self.assertIn("<p>First paragraph.</p><p>" + ("Long hint. " * 100).strip() + "</p>", page)
         self.assertEqual(page.count("data-hidden-square"), 8)
         self.post(client, "/bokopsaraki/play", version="1", action="save", answer="Γά")
-        page = client.get("/").get_data(as_text=True)
+        page = client.get("/games").get_data(as_text=True)
         self.assertIn('value="Γ"', page)
         self.assertIn('value="ά"', page)
         result = self.post(client, "/bokopsaraki/play", version="1", action="check",
@@ -877,7 +1158,7 @@ class AccountExploreScoresTests(unittest.TestCase):
         cells = [["", "👩‍👩‍👧‍👦"], ["Γ", ""]]
         self.assertEqual(self.post(client, "/bokopsaraki/play", version="1", action="save",
                                    cells=json.dumps(cells)).status_code, 200)
-        page = client.get("/").get_data(as_text=True)
+        page = client.get("/games").get_data(as_text=True)
         fields = re.findall(r'<input type="text" value="([^"]*)"[^>]*data-hidden-square', page)
         self.assertEqual(fields, ["", "👩‍👩‍👧‍👦", "Γ", ""])
         self.assertNotIn('name="answer"', page)
@@ -906,7 +1187,7 @@ class AccountExploreScoresTests(unittest.TestCase):
         self.execute("INSERT INTO hidden_bok_progress (user_id, puzzle_version, answer) VALUES (?, 1, 'A')",
                      (self.admin_id,))
         self.blog.migrate_db()
-        page = self.client.get("/").get_data(as_text=True)
+        page = self.client.get("/games").get_data(as_text=True)
         self.assertEqual(re.findall(r'<input type="text" value="([^"]*)"[^>]*data-hidden-square', page),
                          ["A", ""])
 
@@ -964,14 +1245,14 @@ class AccountExploreScoresTests(unittest.TestCase):
         self.assertEqual(state["placement"]["groups"], placement["groups"][1:])
         self.assertEqual(state["attempts_used"], 1)
 
-    def test_home_game_order_with_both_games_enabled(self):
+    def test_games_page_order_with_both_games_enabled(self):
         self.post(self.client, "/admin/bokopsaraki", answer="γάτα", hint="A cat")
         self.post(self.client, "/admin/bokopsaraki/toggle", enabled="1")
         self.post(self.client, "/admin/boknections/toggle", enabled="1")
-        page = self.client.get("/").get_data(as_text=True)
+        page = self.client.get("/games").get_data(as_text=True)
         self.assertIn('>Wild Card Boknections</h2>', page)
         self.assertIn('>Hidden Bok</h2>', page)
-        self.assertIn('<section class="bokword" aria-labelledby="bokword-title">', page)
+        self.assertIn('<section class="bokword" id="bokword" aria-labelledby="bokword-title">', page)
         self.assertIn('<section class="boknections" id="boknections"', page)
         self.assertIn('<section class="boknections" id="bokopsaraki"', page)
         self.assertLess(page.index('aria-labelledby="bokword-title"'), page.index('id="boknections"'))

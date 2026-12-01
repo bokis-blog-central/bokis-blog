@@ -20,6 +20,13 @@
   {% if post.image %}
     <img class="article-image" src="{{ url_for('uploaded_file', filename=post.image) }}" alt="Image for {{ post.title }}">
   {% endif %}
+  {% if video %}
+    {% if video[0] == 'embed' %}
+      <iframe class="post-video" src="{{ video[1] }}" title="Video for {{ post.title }}" loading="lazy" referrerpolicy="no-referrer" allowfullscreen></iframe>
+    {% else %}
+      <video class="post-video" src="{{ video[1] }}" controls preload="metadata"></video>
+    {% endif %}
+  {% endif %}
   <div class="article-body post-content">{{ post.body|formatted_paragraphs }}</div>
 
   <div class="article-actions">
@@ -96,6 +103,12 @@
                   <img class="comment-image" src="{{ url_for('uploaded_file', filename=comment.image) }}" alt="Image attached to comment by {{ comment.username }}">
                 {% endif %}
                 <div class="comment-actions">
+                  {% if g.user and not is_deleted %}
+                    <form class="inline-form" method="post" action="{{ url_for('toggle_comment_like', comment_id=comment.id) }}">
+                      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                      <button class="button secondary small" type="submit" aria-pressed="{{ 'true' if comment.liked else 'false' }}">{{ 'Unlike' if comment.liked else 'Like' }} ({{ comment.like_count }})</button>
+                    </form>
+                  {% endif %}
                   {% if g.user %}
                     <details class="comment-popup">
                       <summary class="button secondary small">Reply</summary>

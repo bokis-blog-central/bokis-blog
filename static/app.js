@@ -97,6 +97,86 @@ function initializeColorControls() {
   });
 }
 
+function initializeColorTemplates() {
+  const form = document.querySelector("[data-color-templates]");
+  if (!form) return;
+  const key = `boki-color-templates-${form.dataset.colorTemplates}`;
+  const names = ["title_color", "text_color", "background_color", "accent_color", "surface_color", "button_text_color"];
+  const list = form.querySelector("[data-template-list]");
+  const nameInput = form.querySelector("[data-template-name]");
+  const status = form.querySelector("[data-template-status]");
+  let templates;
+  try {
+    const saved = JSON.parse(localStorage.getItem(key) || "{}");
+    if (!saved || typeof saved !== "object" || Array.isArray(saved)) throw new Error("Invalid saved templates.");
+    templates = Object.assign(Object.create(null), saved);
+  } catch (error) {
+    status.textContent = "Could not read saved templates from this browser.";
+    return;
+  }
+  const refresh = (selected = "") => {
+    list.replaceChildren(new Option("Select a template", ""));
+    Object.keys(templates).sort().forEach((name) => list.add(new Option(name, name)));
+    list.value = selected;
+  };
+  const persist = () => {
+    try {
+      localStorage.setItem(key, JSON.stringify(templates));
+      return true;
+    } catch (error) {
+      status.textContent = "Could not save templates in this browser.";
+      return false;
+    }
+  };
+  form.querySelector("[data-template-save]").addEventListener("click", () => {
+    const name = nameInput.value.trim();
+    if (!name || name.length > 60) {
+      status.textContent = "Enter a template name of up to 60 characters.";
+      return;
+    }
+    const colors = {};
+    for (const field of names) {
+      const color = normalizedColor(form.elements.namedItem(field).value);
+      if (!color) {
+        status.textContent = "Enter valid colors before saving.";
+        return;
+      }
+      colors[field] = color;
+    }
+    templates[name] = colors;
+    if (persist()) {
+      refresh(name);
+      status.textContent = "Template saved.";
+    }
+  });
+  form.querySelector("[data-template-load]").addEventListener("click", () => {
+    const colors = templates[list.value];
+    if (!colors || !names.every((field) => typeof colors[field] === "string" && normalizedColor(colors[field]))) {
+      status.textContent = "Select a valid template.";
+      return;
+    }
+    names.forEach((field) => {
+      const input = form.elements.namedItem(field);
+      input.value = colors[field];
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    nameInput.value = list.value;
+    status.textContent = "Template applied.";
+  });
+  form.querySelector("[data-template-delete]").addEventListener("click", () => {
+    if (!list.value) {
+      status.textContent = "Select a template to delete.";
+      return;
+    }
+    delete templates[list.value];
+    if (persist()) {
+      refresh();
+      status.textContent = "Template deleted.";
+    }
+  });
+  refresh();
+}
+
 function initializeAvatarCrop() {
   const form = document.querySelector(".avatar-framing")?.closest("form");
   if (!form) return;
@@ -1147,7 +1227,71 @@ function initializeHiddenBok() {
   });
 }
 
-function initializeLikeButtons() {
+function initializeNotificationBell() {
+  const bell = document.querySelector(".notification-bell[data-unread-url]");
+  if (!bell) return () => {};
+
+  let pending = null;
+  let requested = false;
+  function showBadge(text) {
+    let badge = bell.querySelector(".notification-count");
+    if (!text) {
+      badge?.remove();
+      return;
+    }
+    if (!badge) {
+      badge = document.createElement("span");
+      badge.className = "notification-count";
+      badge.setAttribute("aria-hidden", "true");
+      bell.append(badge);
+    }
+    badge.textContent = text;
+  }
+  async function refresh() {
+    if (pending) {
+      requested = true;
+      return pending;
+    }
+    pending = (async () => {
+      do {
+        requested = false;
+        try {
+          const response = await fetch(bell.dataset.unreadUrl, {
+            credentials: "same-origin", cache: "no-store",
+          });
+          if (!response.ok || response.redirected) throw new Error("Could not check notifications.");
+          const data = await response.json();
+          if (!Number.isSafeInteger(data.unread) || data.unread < 0) {
+            throw new Error("Invalid notification count.");
+          }
+          showBadge(data.unread ? String(data.unread) : "");
+          bell.setAttribute("aria-label", data.unread ? `Notifications, ${data.unread} unread` : "Notifications");
+          bell.title = "Notifications";
+        } catch (error) {
+          console.error("Error refreshing notifications:", error);
+          showBadge("!");
+          bell.setAttribute("aria-label", "Notifications, unread count unavailable");
+          bell.title = "Could not refresh notifications";
+        }
+      } while (requested);
+    })();
+    try {
+      await pending;
+    } finally {
+      pending = null;
+    }
+  }
+  const refreshIfVisible = () => {
+    if (!document.hidden) refresh();
+  };
+  window.setInterval(refreshIfVisible, 30000);
+  window.addEventListener("focus", refreshIfVisible);
+  document.addEventListener("visibilitychange", refreshIfVisible);
+  refresh();
+  return refresh;
+}
+
+function initializeLikeButtons(refreshNotifications) {
   document.querySelectorAll("form[action*='/like']").forEach((form) => {
     const button = form.querySelector("button[type='submit'].like");
     if (!button) return;
@@ -1195,6 +1339,7 @@ function initializeLikeButtons() {
           const title = button.getAttribute("aria-label").match(/(?:Like|Unlike) (.*)/)?.[1] || "";
           button.setAttribute("aria-label", `${data.liked ? "Unlike" : "Like"} ${title}`);
         }
+        refreshNotifications();
       } catch (error) {
         console.error("Error updating like:", error);
         // Re-enable button on error
@@ -1360,6 +1505,7 @@ function initializeWordCells() {
 }
 
 initializeColorControls();
+initializeColorTemplates();
 initializeAvatarCrop();
 function initializeArchiveFilter() {
   const form = document.querySelector("[data-archive-filter]");
@@ -1404,8 +1550,37 @@ function initializeUserPagination() {
   });
 }
 
+function fitExploreUsers() {
+  const section = document.querySelector("[data-user-pagination]");
+  const posts = document.querySelector("[data-explore-posts] .post-list");
+  const users = section?.querySelector(".user-list");
+  if (!posts || !users || section.dataset.userPage !== "1") return;
+  const url = new URL(window.location.href);
+  const refining = url.searchParams.get("user_fit") === "1";
+  if (url.searchParams.has("user_per_page") && !refining) return;
+  const rows = [...users.children];
+  if (!rows.length) return;
+  const style = window.getComputedStyle(users);
+  const gap = parseFloat(style.rowGap) || 0;
+  const margin = parseFloat(style.marginBottom) || 0;
+  const averageHeight = rows.reduce((sum, row) => sum + row.getBoundingClientRect().height, 0) / rows.length;
+  const perPage = Math.min(100, Math.max(1,
+    Math.round((posts.getBoundingClientRect().height - margin + gap) / (averageHeight + gap))));
+  const total = Number(section.dataset.userTotal);
+  if (perPage !== rows.length && total > Math.min(perPage, rows.length)) {
+    url.searchParams.set("user_per_page", String(perPage));
+    if (refining) url.searchParams.delete("user_fit");
+    else url.searchParams.set("user_fit", "1");
+    window.location.replace(url.href);
+  } else if (refining) {
+    url.searchParams.delete("user_fit");
+    window.history.replaceState(window.history.state, "", url.href);
+  }
+}
+
 initializeArchiveFilter();
 initializeUserPagination();
+window.addEventListener("load", fitExploreUsers);
 initializeAdminCrossword();
 initializeCrosswordSolver();
 initializeBoknections();
@@ -1414,4 +1589,5 @@ initializeHiddenBok();
 initializeAdminSearch();
 initializeScoreAdminSearch();
 initializeWordCells();
-initializeLikeButtons();
+const refreshNotifications = initializeNotificationBell();
+initializeLikeButtons(refreshNotifications);

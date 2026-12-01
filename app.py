@@ -15,6 +15,7 @@ import uuid
 import unicodedata
 from datetime import datetime
 from functools import wraps
+from urllib.parse import parse_qs, urlsplit
 
 import click
 import regex
@@ -124,6 +125,30 @@ CREATE TABLE IF NOT EXISTS comments (
     edited_at  TEXT
 );
 CREATE INDEX IF NOT EXISTS comments_post_time ON comments(post_id, created_at);
+
+CREATE TABLE IF NOT EXISTS comment_likes (
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    comment_id INTEGER NOT NULL REFERENCES comments(id) ON DELETE CASCADE,
+    PRIMARY KEY (user_id, comment_id)
+);
+
+CREATE TABLE IF NOT EXISTS follows (
+    follower_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    followed_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    PRIMARY KEY (follower_id, followed_id),
+    CHECK (follower_id <> followed_id)
+);
+CREATE INDEX IF NOT EXISTS follows_followed ON follows(followed_id);
+
+CREATE TABLE IF NOT EXISTS notifications (
+    id INTEGER PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    message TEXT NOT NULL,
+    link TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    is_read INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS notifications_user ON notifications(user_id, is_read, id);
 
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
@@ -279,6 +304,7 @@ def migrate_db():
         },
         "posts": {
             "image": "TEXT",
+            "video_url": "TEXT NOT NULL DEFAULT ''",
             "text_color": "TEXT NOT NULL DEFAULT '#2E2836'",
             "title_color": "TEXT NOT NULL DEFAULT '#2E2836'",
             "background_color": "TEXT NOT NULL DEFAULT '#D9DD92'",
@@ -406,6 +432,18 @@ def set_setting(key, value):
     db().commit()
 
 
+def notify_users(user_ids, message, link):
+    excluded = coward_id()
+    db().executemany(
+        "INSERT INTO notifications (user_id, message, link) VALUES (?, ?, ?)",
+        ((user_id, message, link) for user_id in set(user_ids)
+         if user_id != excluded))
+
+
+def notify_everyone(message, link):
+    notify_users((row["id"] for row in db().execute("SELECT id FROM users")), message, link)
+
+
 # ----------------------------------------------------------------------
 # Post queries
 # ----------------------------------------------------------------------
@@ -418,7 +456,7 @@ POST_COLS = """
       WHERE c.user_id = u.id AND c.puzzle_version = s.version
     ) AS crossword_star,
     u.avatar AS author_avatar, u.avatar_position_x AS author_avatar_x,
-    u.avatar_position_y AS author_avatar_y, p.image, p.text_color, p.title_color,
+    u.avatar_position_y AS author_avatar_y, p.image, p.video_url, p.text_color, p.title_color,
     p.background_color, p.accent_color, p.surface_color, p.button_text_color,
     (SELECT COUNT(*) FROM likes l WHERE l.post_id = p.id) AS like_count,
     (SELECT COUNT(*) FROM comments cm WHERE cm.post_id = p.id) AS comment_count,
@@ -769,7 +807,7 @@ def remaining_boknections_placement(placement, categories, newly, wild_found):
 
 
 def boknections_board(puzzle, progress):
-    """Everything the home page needs, without leaking unsolved answers."""
+    """Everything the games page needs, without leaking unsolved answers."""
     categories = puzzle["categories"]
     over = (progress["attempts_used"] >= BOKNECTIONS_ATTEMPTS
             and not progress["solved"])
@@ -874,6 +912,38 @@ def normalize_color(value):
     return value.upper() if HEX_COLOR_RE.fullmatch(value) else None
 
 
+def video_source(value):
+    if not value:
+        return None
+    if len(value) > 2048 or any(ord(char) < 33 for char in value):
+        raise ValueError("Enter a valid HTTPS video URL.")
+    try:
+        parsed = urlsplit(value)
+        host = (parsed.hostname or "").lower()
+        port = parsed.port
+    except ValueError:
+        raise ValueError("Enter a valid HTTPS video URL.")
+    if parsed.scheme != "https" or not host or parsed.username or parsed.password or port not in (None, 443):
+        raise ValueError("Enter a valid HTTPS video URL.")
+    video_id = None
+    if host in ("youtube.com", "www.youtube.com", "m.youtube.com"):
+        if parsed.path == "/watch":
+            video_id = parse_qs(parsed.query).get("v", [""])[0]
+        elif parsed.path.startswith(("/embed/", "/shorts/")):
+            video_id = parsed.path.split("/")[-1]
+    elif host == "youtu.be":
+        video_id = parsed.path.lstrip("/")
+    if video_id and re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id):
+        return ("embed", f"https://www.youtube-nocookie.com/embed/{video_id}")
+    if host in ("vimeo.com", "www.vimeo.com", "player.vimeo.com"):
+        match = re.fullmatch(r"/(?:video/)?([0-9]+)", parsed.path)
+        if match:
+            return ("embed", f"https://player.vimeo.com/video/{match.group(1)}")
+    if re.search(r"\.(?:mp4|webm)$", parsed.path, re.IGNORECASE):
+        return ("video", value)
+    raise ValueError("Use a YouTube, Vimeo, or direct HTTPS MP4/WebM video URL.")
+
+
 def normalize_avatar_position(value):
     try:
         position = int(value)
@@ -963,6 +1033,7 @@ def security_headers(resp):
     resp.headers["Content-Security-Policy"] = (
         "default-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
         "font-src https://fonts.gstatic.com; img-src 'self' data:; "
+        "frame-src https://www.youtube-nocookie.com https://player.vimeo.com; media-src 'self' https:; "
         "form-action 'self'; frame-ancestors 'none'; base-uri 'self'")
     resp.headers["X-Content-Type-Options"] = "nosniff"
     resp.headers["Referrer-Policy"] = "same-origin"
@@ -978,7 +1049,12 @@ app.jinja_env.globals["has_fish"] = lambda username: username in fish_usernames(
 
 @app.context_processor
 def inject_site():
-    return {"site_name": app.config["SITE_NAME"]}
+    unread = 0
+    if g.user:
+        unread = db().execute(
+            "SELECT COUNT(*) FROM notifications WHERE user_id = ? AND is_read = 0",
+            (g.user["id"],)).fetchone()[0]
+    return {"site_name": app.config["SITE_NAME"], "unread_notifications": unread}
 
 
 def parse_ts(value):
@@ -1207,6 +1283,19 @@ def home():
         "ORDER BY p.created_at DESC, p.id DESC LIMIT 1",
         (viewer_id(),)).fetchone()
 
+    candidates = db().execute(
+        f"SELECT {POST_COLS} {POST_FROM} "
+        "WHERE p.created_at BETWEEN datetime('now', '-7 days') AND datetime('now') "
+        "ORDER BY p.created_at DESC, p.id DESC",
+        (viewer_id(),)).fetchall()
+    longest_post = max(candidates, key=lambda p: wordcount_filter(p["body"]), default=None)
+    return render_template("home.html", top_week=top_week, featured=featured,
+                           longest_post=longest_post, latest_admin_post=latest_admin_post)
+
+
+@app.get("/games")
+@login_required
+def games():
     crossword = get_crossword()
     crossword_entries_list = []
     crossword_completed = False
@@ -1265,8 +1354,7 @@ def home():
         else:
             bokopsaraki = {"puzzle": None}
 
-    return render_template("home.html", top_week=top_week, featured=featured,
-                           latest_admin_post=latest_admin_post,
+    return render_template("games.html",
                            boknections=boknections, bokopsaraki=bokopsaraki,
                            crossword=crossword,
                            crossword_entries=crossword_entries_list,
@@ -1287,6 +1375,10 @@ def explore():
         sort = "new"
     page = request.args.get("page", 1, type=int)
     user_page = request.args.get("user_page", 1, type=int)
+    user_per_page = request.args.get("user_per_page", type=int)
+    if user_per_page is not None:
+        user_per_page = min(max(user_per_page, 1), 100)
+    user_limit = user_per_page or PER_PAGE
 
     users, posts, total, pages, user_total, user_pages = [], [], 0, 1, 0, 1
     if kind in ("all", "users"):
@@ -1299,7 +1391,7 @@ def explore():
             user_params = (COWARD_USERNAME,)
         user_total = db().execute(
             f"SELECT COUNT(*) FROM users u WHERE {user_where}", user_params).fetchone()[0]
-        user_pages = max(1, -(-user_total // PER_PAGE))
+        user_pages = max(1, -(-user_total // user_limit))
         user_page = min(max(user_page, 1), user_pages)
         users = db().execute(
             f"""SELECT u.username, u.created_at, u.avatar,
@@ -1312,7 +1404,7 @@ def explore():
                        (SELECT COUNT(*) FROM posts WHERE user_id = u.id) AS post_count
                 FROM users u WHERE {user_where}
                 ORDER BY u.username COLLATE NOCASE, u.id LIMIT ? OFFSET ?""",
-            (*user_params, PER_PAGE, (user_page - 1) * PER_PAGE)).fetchall()
+            (*user_params, user_limit, (user_page - 1) * user_limit)).fetchall()
     if q:
         pattern = like_pattern(q)
         if kind in ("all", "posts"):
@@ -1326,7 +1418,8 @@ def explore():
 
     return render_template("explore.html", q=q, kind=kind, sort=sort, users=users,
                            posts=posts, total=total, page=page, pages=pages,
-                           user_total=user_total, user_page=user_page, user_pages=user_pages)
+                           user_total=user_total, user_page=user_page, user_pages=user_pages,
+                           user_per_page=user_per_page)
 
 
 @app.get("/scores")
@@ -1366,6 +1459,8 @@ def post(post_id):
     rows = db().execute(
         """SELECT c.id, c.body, c.created_at, c.image, c.parent_id, c.edited_at, c.is_deleted,
                   c.user_id, u.username, u.avatar,
+                  (SELECT COUNT(*) FROM comment_likes l WHERE l.comment_id = c.id) AS like_count,
+                  EXISTS(SELECT 1 FROM comment_likes l WHERE l.comment_id = c.id AND l.user_id = ?) AS liked,
                   u.avatar_position_x, u.avatar_position_y,
                   EXISTS(
                     SELECT 1 FROM crossword_completions x
@@ -1373,7 +1468,7 @@ def post(post_id):
                     WHERE x.user_id = u.id AND x.puzzle_version = s.version
                   ) AS crossword_star
            FROM comments c JOIN users u ON u.id = c.user_id
-           WHERE c.post_id = ? ORDER BY c.created_at, c.id""", (post_id,)).fetchall()
+           WHERE c.post_id = ? ORDER BY c.created_at, c.id""", (viewer_id(), post_id)).fetchall()
     ids = {r["id"] for r in rows}
     children = {}
     for r in rows:
@@ -1388,7 +1483,8 @@ def post(post_id):
 
     walk(None, 0)
     return render_template("post.html", post=row, is_featured=is_featured,
-                           comments=comments, coward=COWARD_USERNAME)
+                           comments=comments, coward=COWARD_USERNAME,
+                           video=video_source(row["video_url"]))
 
 
 @app.get("/u/<username>")
@@ -1397,6 +1493,7 @@ def profile(username):
         """SELECT u.id, u.username, u.created_at, u.bio, u.avatar,
                   u.avatar_position_x, u.avatar_position_y, u.profile_bg, u.profile_text,
                   u.bokword_victories, u.boknections_victories, u.bokopsaraki_victories,
+                  (SELECT COUNT(*) FROM follows f WHERE f.followed_id = u.id) AS follower_count,
                   EXISTS(
                     SELECT 1 FROM crossword_completions c
                     JOIN crossword_state s ON s.id = 1
@@ -1411,9 +1508,59 @@ def profile(username):
     total_likes = db().execute(
         "SELECT COUNT(*) FROM likes l JOIN posts p ON p.id = l.post_id "
         "WHERE p.user_id = ?", (user["id"],)).fetchone()[0]
+    following = bool(db().execute(
+        "SELECT 1 FROM follows WHERE follower_id = ? AND followed_id = ?",
+        (viewer_id(), user["id"])).fetchone())
     return render_template("profile.html", profile_user=user, posts=posts,
                            total=total, total_likes=total_likes, page=page, pages=pages,
-                           coward=COWARD_USERNAME)
+                           coward=COWARD_USERNAME, following=following)
+
+
+@app.post("/u/<username>/follow")
+@login_required
+def toggle_follow(username):
+    user = db().execute("SELECT id, username FROM users WHERE username = ?", (username,)).fetchone()
+    if user is None:
+        abort(404)
+    if user["id"] == g.user["id"] or user["username"].casefold() == COWARD_USERNAME.casefold():
+        abort(400, "You cannot follow this account.")
+    existing = db().execute(
+        "SELECT 1 FROM follows WHERE follower_id = ? AND followed_id = ?",
+        (g.user["id"], user["id"])).fetchone()
+    if existing:
+        db().execute("DELETE FROM follows WHERE follower_id = ? AND followed_id = ?",
+                     (g.user["id"], user["id"]))
+    else:
+        db().execute("INSERT INTO follows (follower_id, followed_id) VALUES (?, ?)",
+                     (g.user["id"], user["id"]))
+        notify_users([user["id"]], f"{g.user['username']} started following you.",
+                     url_for("profile", username=g.user["username"]))
+    db().commit()
+    return redirect(url_for("profile", username=user["username"]))
+
+
+@app.get("/notifications")
+@login_required
+def notifications():
+    rows = db().execute(
+        "SELECT id, message, link, created_at, is_read FROM notifications "
+        "WHERE user_id = ? ORDER BY id DESC", (g.user["id"],)).fetchall()
+    if rows:
+        db().execute("UPDATE notifications SET is_read = 1 WHERE user_id = ? AND id <= ?",
+                     (g.user["id"], rows[0]["id"]))
+        db().commit()
+    return render_template("notifications.html", notifications=rows, unread_notifications=0)
+
+
+@app.get("/notifications/unread")
+@login_required
+def unread_notifications():
+    count = db().execute(
+        "SELECT COUNT(*) FROM notifications WHERE user_id = ? AND is_read = 0",
+        (g.user["id"],)).fetchone()[0]
+    response = jsonify(unread=count)
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @app.get("/uploads/<path:filename>")
@@ -1458,6 +1605,10 @@ def validate_post_form():
     if button_text_color is None:
         errors.append("Enter a valid button text color in #RRGGBB format.")
     try:
+        video_source(request.form.get("video_url", "").strip())
+    except ValueError as exc:
+        errors.append(str(exc))
+    try:
         image = read_uploaded_image(request.files.get("image"))
     except ValueError as exc:
         errors.append(str(exc))
@@ -1476,10 +1627,16 @@ def new_post():
             image = store_uploaded_image(image_data)
             cur = db().execute(
                 "INSERT INTO posts (user_id, title, body, image, text_color, title_color, "
-                "background_color, accent_color, surface_color, button_text_color) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "background_color, accent_color, surface_color, button_text_color, video_url) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (g.user["id"], title, body, image, text_color, title_color,
-                 background_color, accent_color, surface_color, button_text_color))
+                 background_color, accent_color, surface_color, button_text_color,
+                 request.form.get("video_url", "").strip()))
+            followers = db().execute(
+                "SELECT follower_id FROM follows WHERE followed_id = ?", (g.user["id"],)).fetchall()
+            notify_users((row["follower_id"] for row in followers),
+                         f"{g.user['username']} published a new post: {title}",
+                         url_for("post", post_id=cur.lastrowid))
             db().commit()
             flash("Post published.", "ok")
             return redirect(url_for("post", post_id=cur.lastrowid))
@@ -1521,10 +1678,11 @@ def edit_post(post_id):
             db().execute(
                 "UPDATE posts SET title = ?, body = ?, image = ?, text_color = ?, "
                 "title_color = ?, background_color = ?, accent_color = ?, "
-                "surface_color = ?, button_text_color = ?, updated_at = datetime('now') "
+                "surface_color = ?, button_text_color = ?, video_url = ?, updated_at = datetime('now') "
                 "WHERE id = ?",
                 (title, body, image, text_color, title_color, background_color,
-                 accent_color, surface_color, button_text_color, post_id))
+                 accent_color, surface_color, button_text_color,
+                 request.form.get("video_url", "").strip(), post_id))
             db().commit()
             if image != old_image:
                 remove_uploaded_image(old_image)
@@ -1576,7 +1734,8 @@ def delete_post(post_id):
 @app.post("/post/<int:post_id>/like")
 @login_required
 def toggle_like(post_id):
-    if get_post(post_id) is None:
+    post_row = get_post(post_id)
+    if post_row is None:
         abort(404)
     existing = db().execute(
         "SELECT 1 FROM likes WHERE user_id = ? AND post_id = ?",
@@ -1588,6 +1747,8 @@ def toggle_like(post_id):
     else:
         db().execute("INSERT INTO likes (user_id, post_id) VALUES (?, ?)",
                      (g.user["id"], post_id))
+        notify_users([post_row["user_id"]], f"{g.user['username']} liked your post: {post_row['title']}",
+                     url_for("post", post_id=post_id))
         liked = True
     db().commit()
 
@@ -1635,12 +1796,13 @@ def coward_id():
 @app.post("/post/<int:post_id>/comments")
 @login_required
 def add_comment(post_id):
-    if get_post(post_id) is None:
+    post_row = get_post(post_id)
+    if post_row is None:
         abort(404)
     parent_id = request.form.get("parent_id", type=int)
     if parent_id is not None:
         parent = db().execute(
-            "SELECT post_id FROM comments WHERE id = ?", (parent_id,)).fetchone()
+            "SELECT post_id, user_id, is_deleted FROM comments WHERE id = ?", (parent_id,)).fetchone()
         if parent is None or parent["post_id"] != post_id:
             abort(400, "That comment can't be replied to.")
     body, image_data, error = comment_input()
@@ -1652,10 +1814,35 @@ def add_comment(post_id):
             "INSERT INTO comments (user_id, post_id, body, image, parent_id) "
             "VALUES (?, ?, ?, ?, ?)",
             (g.user["id"], post_id, body, image, parent_id))
+        link = url_for("post", post_id=post_id) + f"#comment-{cursor.lastrowid}"
+        notify_users([post_row["user_id"]], f"{g.user['username']} commented on your post: {post_row['title']}", link)
+        if parent_id is not None and not parent["is_deleted"]:
+            notify_users([parent["user_id"]], f"{g.user['username']} replied to your comment", link)
         db().commit()
         flash("Reply added." if parent_id else "Comment added.", "ok")
         return redirect(url_for("post", post_id=post_id) + f"#comment-{cursor.lastrowid}")
     return redirect(url_for("post", post_id=post_id) + "#comments")
+
+
+@app.post("/comment/<int:comment_id>/like")
+@login_required
+def toggle_comment_like(comment_id):
+    comment = get_comment(comment_id)
+    if comment["is_deleted"]:
+        abort(400, "Deleted comments cannot be liked.")
+    existing = db().execute(
+        "SELECT 1 FROM comment_likes WHERE user_id = ? AND comment_id = ?",
+        (g.user["id"], comment_id)).fetchone()
+    if existing:
+        db().execute("DELETE FROM comment_likes WHERE user_id = ? AND comment_id = ?",
+                     (g.user["id"], comment_id))
+    else:
+        db().execute("INSERT INTO comment_likes (user_id, comment_id) VALUES (?, ?)",
+                     (g.user["id"], comment_id))
+        notify_users([comment["user_id"]], f"{g.user['username']} liked your comment",
+                     url_for("post", post_id=comment["post_id"]) + f"#comment-{comment_id}")
+    db().commit()
+    return redirect(url_for("post", post_id=comment["post_id"]) + f"#comment-{comment_id}")
 
 
 @app.post("/comment/<int:comment_id>/edit")
@@ -1700,6 +1887,7 @@ def delete_comment(comment_id):
     has_replies = db().execute(
         "SELECT 1 FROM comments WHERE parent_id = ?", (comment_id,)).fetchone()
     if has_replies:
+        db().execute("DELETE FROM comment_likes WHERE comment_id = ?", (comment_id,))
         db().execute(
             "UPDATE comments SET user_id = ?, body = ?, image = NULL, "
             "edited_at = NULL, is_deleted = 1 WHERE id = ?",
@@ -2119,7 +2307,7 @@ def admin_toggle_boknections():
     enabled = request.form.get("enabled") == "1"
     set_setting("boknections_enabled", "1" if enabled else "0")
     flash("Wild Card Boknections is now "
-          + ("shown on the home page." if enabled else "hidden."), "ok")
+          + ("shown on the Games page." if enabled else "hidden."), "ok")
     return games_redirect("#boknections")
 
 
@@ -2148,6 +2336,7 @@ def admin_save_bokopsaraki():
         db().execute("INSERT INTO hidden_bok_state (id, answer, hint, alternate_hint) VALUES (1, ?, ?, ?)",
                      (answer, hint, alternate_hint))
         flash("Hidden Bok puzzle saved.", "ok")
+        notify_everyone("A new Hidden Bok puzzle is available.", url_for("games") + "#bokopsaraki")
     elif current["answer"] != answer:
         archive_current_hidden_bok(current)
         db().execute("UPDATE hidden_bok_state SET answer = ?, hint = ?, alternate_hint = ?, "
@@ -2155,6 +2344,7 @@ def admin_save_bokopsaraki():
                      (answer, hint, alternate_hint))
         db().execute("DELETE FROM hidden_bok_progress")
         flash("Hidden Bok puzzle archived and replaced; current badges were reset.", "ok")
+        notify_everyone("A new Hidden Bok puzzle is available.", url_for("games") + "#bokopsaraki")
     elif (current["hint"], current["alternate_hint"]) != (hint, alternate_hint):
         db().execute("UPDATE hidden_bok_state SET hint = ?, alternate_hint = ?, "
                      "alternate_hint_available = CASE WHEN ? = '' THEN 0 ELSE alternate_hint_available END WHERE id = 1",
@@ -2199,7 +2389,7 @@ def select_hidden_bok_hint():
     db().commit()
     if request.accept_mimetypes.best == "application/json":
         return jsonify(enabled=choice == "1")
-    return redirect(url_for("home") + "#bokopsaraki")
+    return redirect(url_for("games") + "#bokopsaraki")
 
 
 @app.post("/bokopsaraki/play")
@@ -2254,6 +2444,7 @@ def admin_save_boknections():
             "INSERT INTO boknections_state (id, puzzle, version) VALUES (1, ?, 1)",
             (serialized,))
         flash("Boknections puzzle saved.", "ok")
+        notify_everyone("A new Boknections puzzle is available.", url_for("games") + "#boknections")
     elif json.loads(state["puzzle"]) != puzzle:
         archive_current_boknections(state)
         db().execute(
@@ -2261,6 +2452,7 @@ def admin_save_boknections():
             "updated_at = datetime('now') WHERE id = 1", (serialized,))
         db().execute("DELETE FROM boknections_progress")
         flash("Boknections puzzle updated; attempts and flowers were reset.", "ok")
+        notify_everyone("A new Boknections puzzle is available.", url_for("games") + "#boknections")
     else:
         flash("No Boknections changes to save.", "info")
     db().commit()
@@ -2290,6 +2482,7 @@ def admin_save_crossword():
             "INSERT INTO crossword_state (id, solution, clues, version) "
             "VALUES (1, ?, ?, 1)", (solution, serialized_clues))
         flash("Weekly Bokword puzzle published.", "ok")
+        notify_everyone("A new Bokword puzzle is available.", url_for("games") + "#bokword")
     elif state["solution"] != solution or state["clues"] != serialized_clues:
         for completion in db().execute(
                 "SELECT user_id, guess FROM crossword_completions WHERE puzzle_version = ?",
@@ -2308,6 +2501,8 @@ def admin_save_crossword():
             "updated_at = datetime('now') WHERE id = 1",
             (solution, serialized_clues))
         flash("Weekly Bokword puzzle updated; saved answers and stars were kept.", "ok")
+        if state["solution"] != solution:
+            notify_everyone("A new Bokword puzzle is available.", url_for("games") + "#bokword")
     else:
         flash("No crossword changes to save.", "info")
     db().commit()
@@ -2484,7 +2679,7 @@ def solve_crossword():
               else "Crossword solved! Your existing star was kept.", "ok")
     else:
         flash("Not quite yet. Keep trying!", "info")
-    return redirect(url_for("home") + "#bokword")
+    return redirect(url_for("games") + "#bokword")
 
 
 @app.post("/boknections/check")
@@ -2635,7 +2830,15 @@ def admin_featured():
         flash("Featured post cleared.", "ok")
     elif post_id.isdigit() and db().execute(
             "SELECT 1 FROM posts WHERE id = ?", (post_id,)).fetchone():
-        set_setting("featured_post_id", post_id)
+        previous = get_setting("featured_post_id")
+        db().execute(
+            "INSERT INTO settings (key, value) VALUES ('featured_post_id', ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (post_id,))
+        if previous != post_id:
+            featured_post = get_post(int(post_id))
+            notify_everyone(f"New featured post: {featured_post['title']}",
+                            url_for("post", post_id=int(post_id)))
+        db().commit()
         flash("Featured post updated.", "ok")
     else:
         flash("That post does not exist.", "error")

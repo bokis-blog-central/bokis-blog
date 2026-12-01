@@ -3,7 +3,7 @@
 {% block content %}
 <div class="wrap page narrow post-form-page">
   <h1 class="page-title">{{ 'Write a post' if mode == 'new' else 'Edit post' }}</h1>
-  <form method="post" class="stack" enctype="multipart/form-data">
+  <form method="post" class="stack" enctype="multipart/form-data" data-color-templates="{{ g.user.id }}">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <div class="field-group">
       <label for="title">Title</label>
@@ -11,9 +11,9 @@
     </div>
     <div class="field-group">
       <label for="body">Post</label>
-      {% set format_target = 'body' %}{% set format_all = false %}{% include "_format_toolbar.html" %}
+      {% set format_target = 'body' %}{% set format_all = true %}{% include "_format_toolbar.html" %}
       <textarea id="body" name="body" rows="16" maxlength="20000" required aria-describedby="body-help">{{ body }}</textarea>
-      <p class="help" id="body-help">Leave a blank line between paragraphs. Use [b]bold[/b] and [u]underline[/u] for formatting.</p>
+      <p class="help" id="body-help">Leave a blank line between paragraphs. Use the buttons for bold, italic, underline and strike-through.</p>
     </div>
     <div class="field-group">
       <label for="post-image">Post image</label>
@@ -23,6 +23,23 @@
       {% endif %}
       <input id="post-image" name="image" type="file" accept="image/png,image/jpeg,image/gif,image/webp">
       <p class="help">Optional PNG, JPEG, GIF or WebP image; maximum 5 MB.</p>
+    </div>
+    <div class="field-group">
+      <label for="video-url">Video URL (optional)</label>
+      <input id="video-url" name="video_url" type="url" maxlength="2048" value="{{ request.form.get('video_url', '') if request.method == 'POST' else (post.video_url if post else '') }}" placeholder="https://...">
+      <p class="help">YouTube, Vimeo, or a direct HTTPS MP4/WebM link.</p>
+    </div>
+    <div class="field-group">
+      <label for="template-name">Color template name</label>
+      <input id="template-name" type="text" maxlength="60" data-template-name>
+      <div class="actions">
+        <button class="button secondary" type="button" data-template-save>Save colors</button>
+        <select aria-label="Saved color templates" data-template-list><option value="">Select a template</option></select>
+        <button class="button secondary" type="button" data-template-load>Apply</button>
+        <button class="button secondary" type="button" data-template-delete>Delete</button>
+      </div>
+      <p class="help">Templates are saved in this browser on this device.</p>
+      <p class="help" role="status" data-template-status></p>
     </div>
     <div class="color-fields">
       <div class="field-group">

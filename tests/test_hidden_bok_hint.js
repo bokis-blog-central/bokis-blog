@@ -6,7 +6,7 @@ const vm = require("node:vm");
 
 const script = readFileSync(join(__dirname, "..", "static", "app.js"), "utf8");
 const initializer = script.slice(script.indexOf("function initializeHiddenBok()"),
-  script.indexOf("function initializeLikeButtons()"));
+  script.indexOf("function initializeNotificationBell()"));
 
 function setup(response) {
   const primary = { hidden: false };

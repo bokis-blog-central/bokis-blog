@@ -25,13 +25,14 @@
 
   {% set next = request.full_path.rstrip('?') %}
 
+  <div class="explore-results">
   {% if q %}
     {% if kind in ('all', 'posts') %}
-      <section aria-labelledby="posts-title">
+      <section aria-labelledby="posts-title" data-explore-posts>
         <h2 class="section-title" id="posts-title">Posts ({{ total }})</h2>
         {% if posts %}
-          <ol class="post-list">{% for p in posts %}{{ post_row(p, next) }}{% endfor %}</ol>
-          {{ pager('explore', page, pages, {'q': q, 'type': kind, 'sort': sort, 'user_page': user_page}) }}
+          <ol class="post-list">{% for p in posts %}{{ post_row(p, next, false) }}{% endfor %}</ol>
+          {{ pager('explore', page, pages, {'q': q, 'type': kind, 'sort': sort, 'user_page': user_page, 'user_per_page': user_per_page if user_page != 1 else none}) }}
         {% else %}
           <p class="empty">No posts match &ldquo;{{ q }}&rdquo;. Try fewer or different words.</p>
         {% endif %}
@@ -39,7 +40,7 @@
     {% endif %}
 
     {% if kind in ('all', 'users') %}
-      <section aria-labelledby="users-title" data-user-pagination>
+      <section aria-labelledby="users-title" data-user-pagination data-user-total="{{ user_total }}" data-user-page="{{ user_page }}">
         <h2 class="section-title" id="users-title">Users ({{ user_total }})</h2>
         {% if users %}
           <ul class="user-list" aria-label="User results">
@@ -53,7 +54,7 @@
               </li>
             {% endfor %}
           </ul>
-          {{ pager('explore', user_page, user_pages, {'q': q, 'type': kind, 'sort': sort, 'page': page}, 'user_page', 'Previous', 'Next', 'User pagination') }}
+          {{ pager('explore', user_page, user_pages, {'q': q, 'type': kind, 'sort': sort, 'page': page, 'user_per_page': user_per_page}, 'user_page', 'Previous', 'Next', 'User pagination') }}
         {% else %}
           <p class="empty">No users match &ldquo;{{ q }}&rdquo;.</p>
         {% endif %}
@@ -61,11 +62,11 @@
     {% endif %}
   {% else %}
     {% if kind in ('all', 'posts') %}
-      <section aria-labelledby="all-title">
+      <section aria-labelledby="all-title" data-explore-posts>
         <h2 class="section-title" id="all-title">All posts ({{ total }})</h2>
         {% if posts %}
-          <ol class="post-list">{% for p in posts %}{{ post_row(p, next) }}{% endfor %}</ol>
-          {{ pager('explore', page, pages, {'type': kind, 'sort': sort, 'user_page': user_page}) }}
+          <ol class="post-list">{% for p in posts %}{{ post_row(p, next, false) }}{% endfor %}</ol>
+          {{ pager('explore', page, pages, {'type': kind, 'sort': sort, 'user_page': user_page, 'user_per_page': user_per_page if user_page != 1 else none}) }}
         {% else %}
           <p class="empty">Nothing has been published yet.</p>
         {% endif %}
@@ -73,7 +74,7 @@
     {% endif %}
 
     {% if kind in ('all', 'users') %}
-      <section aria-labelledby="users-title" data-user-pagination>
+      <section aria-labelledby="users-title" data-user-pagination data-user-total="{{ user_total }}" data-user-page="{{ user_page }}">
         <h2 class="section-title" id="users-title">Users ({{ user_total }})</h2>
         {% if users %}
           <ul class="user-list" aria-label="User results">
@@ -87,12 +88,13 @@
               </li>
             {% endfor %}
           </ul>
-          {{ pager('explore', user_page, user_pages, {'type': kind, 'sort': sort, 'page': page}, 'user_page', 'Previous', 'Next', 'User pagination') }}
+          {{ pager('explore', user_page, user_pages, {'type': kind, 'sort': sort, 'page': page, 'user_per_page': user_per_page}, 'user_page', 'Previous', 'Next', 'User pagination') }}
         {% else %}
           <p class="empty">No users have joined yet.</p>
         {% endif %}
       </section>
     {% endif %}
   {% endif %}
+  </div>
 </div>
 {% endblock %}

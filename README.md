@@ -8,18 +8,32 @@ A small multi-user blog built with Flask and SQLite.
 - Account settings for profile pictures, a short bio, username and password changes,
   account deletion and custom profile colors.
 - The sign-up page is locked behind a signup password that only the admin knows.
-- Home page: the featured post, an interactive weekly Bokword crossword, the
-  4 most liked posts of the last 7 days, and the latest post by an admin.
+- Home page: the featured post, "Most to say this week" (the most words published
+  in the last 7 days), the 4 most liked posts of the last 7 days, and the latest
+  post by an admin, in that order.
+- Games page: Bokword, Boknections and Hidden Bok, plus a link to Scores.
+  Admin-controlled game visibility still applies.
 - Explore page: search posts (title, text, author) and users, or browse posts and
-  users with independent pagination. Posts can be sorted by newest or most liked.
+  users with independent pagination. Results appear side by side on larger screens
+  and stack on mobile. When both are shown, the users page size is fitted to the
+  posts list where possible. Posts can be sorted by newest or most liked.
 - Write, edit and delete your own posts. Use the buttons or `[b]bold[/b]` and
-  `[u]underline[/u]` tags in post bodies. Posts support an image, custom title,
+  `[i]italic[/i]`, `[u]underline[/u]` and `[s]strike-through[/s]` tags in post bodies.
+  Posts support an image (including GIFs), a YouTube or Vimeo video or a direct
+  HTTPS MP4/WebM video link, custom title,
   text, background, accent and surface colors, and comments. The site header and
   footer keep their fixed site colors. Admins can also delete posts.
-- Comments support an optional image, threaded replies, and a per-post comment
+- Save named post color templates in the current browser on the current device;
+  they are not synced to other devices.
+- Comments support an optional image (including GIFs), likes, threaded replies, and a per-post comment
   count. Authors and admins can edit or delete comments. Deleting a comment that
   has replies keeps the replies: the comment becomes "I deleted my comment" by the
   placeholder user "Coward", which cannot be used to log in.
+- Follow users from their profiles, which show their follower counts. The in-app Notifications page reports new
+  posts by followed users, likes and comments on your posts, replies and likes
+  on your comments, new followers, newly featured posts, and new game puzzles.
+  The bell refreshes while the site is open; notifications are marked read when
+  the page is opened. Your own actions also generate applicable notifications.
 - Choose colors with a color wheel or enter a six-digit hex code; color previews
   update as you edit.
 - Admin page: search for the featured post, create and reset the 15x15 crossword,
@@ -39,7 +53,7 @@ A small multi-user blog built with Flask and SQLite.
   chains: enter a `~!conn` tag in a connected answer's optional clue to continue
   it. Each target has at most one incoming connection; cycles are not allowed.
   A snake clue's length counts each shared grid cell only once.
-- Wild Card Boknections: an admin-togglable monthly game on the home page. Drag
+- Wild Card Boknections: an admin-togglable monthly game on the Games page. Drag
   13 words into four 3-word categories plus the one wild card that fits all of
   them. Each user has 10 checks and can check categories one at a time; correct categories lock and reveal their titles.
   Solvers earn a flower by their username and a win on their profile. Saving a new
