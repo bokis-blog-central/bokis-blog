@@ -558,10 +558,10 @@ textarea { resize: vertical; line-height: 1.6; }
 .article-header { padding-block: clamp(2.5rem, 7vw, 5rem) 2rem; }
 .article-header h1 {
   font-size: clamp(2.25rem, 6vw, 4.25rem); font-weight: 800;
-  letter-spacing: -0.035em; max-width: 20ch; margin-bottom: 1.25rem;
+  letter-spacing: -0.035em; max-width: var(--page); margin-bottom: 1.25rem;
 }
 .article-body {
-  max-width: var(--measure); padding-bottom: 2rem;
+  max-width: var(--page); padding-bottom: 2rem;
   font-size: 1.1875rem; line-height: 1.75; overflow-wrap: anywhere;
 }
 .post-title { color: var(--post-title-color, var(--ink)); }
@@ -619,11 +619,11 @@ textarea { resize: vertical; line-height: 1.6; }
 .search-results button:hover, .search-results button:focus-visible {
   filter: brightness(1.1);
 }
-.article-image { display: block; max-width: min(100%, var(--measure)); max-height: 38rem; object-fit: contain; margin-bottom: 1.5rem; border-radius: 8px; }
+.article-image { display: block; max-width: min(100%, var(--page)); max-height: 38rem;  object-fit: contain; margin-bottom: 1.5rem; border-radius: 8px; }
 .article-body p { margin: 0 0 1.4em; }
 .article-actions {
   display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem;
-  max-width: var(--measure); padding-bottom: 1.75rem;
+  max-width: var(--page); padding-bottom: 1.75rem;
 }
 .article-actions .like,
 .article-actions .button {
@@ -634,7 +634,7 @@ textarea { resize: vertical; line-height: 1.6; }
 .article-actions .like { padding-inline: 1.1rem; }
 .article-actions .button { padding-inline: 1.1rem; }
 .author-box {
-  display: flex; gap: 1rem; align-items: center; max-width: var(--measure);
+  display: flex; gap: 1rem; align-items: center; max-width: var(--page);
   padding-block: 1.75rem 4rem; border-top: 1px solid var(--line);
 }
 .author-box p { margin: 0; color: var(--ink-soft); font-size: 0.98rem; }
@@ -659,7 +659,7 @@ textarea { resize: vertical; line-height: 1.6; }
 }
 .comments-inner {
   display: block;
-  width: min(100% - 2 * var(--gap), var(--measure));
+  width: min(100% - 2 * var(--gap), var(--page));
   margin-inline: auto;
 }
 .comments-summary {
