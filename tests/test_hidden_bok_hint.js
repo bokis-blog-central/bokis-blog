@@ -58,3 +58,34 @@ test("an unavailable hint leaves the display unchanged and reports the error", a
   assert.equal(page.status.textContent, "Hint unavailable.");
   assert.equal(page.button.disabled, false);
 });
+
+test("Hidden Bok checks with the check button outside its answer form", async () => {
+  const button = { disabled: false };
+  const status = { textContent: "" };
+  const input = { value: "", addEventListener() {} };
+  let submit;
+  const form = { addEventListener: (_, listener) => { submit = listener; } };
+  const word = { querySelectorAll: () => [input] };
+  const root = {
+    dataset: { csrf: "csrf", version: "1", progressUrl: "/progress" },
+    querySelector: (selector) => ({
+      "[data-hidden-form]": form,
+      "[data-hidden-status]": status,
+      "[data-hidden-check]": button,
+    })[selector],
+    querySelectorAll: () => [word],
+  };
+  vm.runInNewContext(`${initializer}\ninitializeHiddenBok();`, {
+    document: { querySelector: (selector) => selector === "[data-hidden-bok]" ? root : null },
+    window: { addEventListener() {} },
+    Intl, URLSearchParams, clearTimeout() {}, setTimeout() {},
+    fetch: async () => ({ ok: true, json: async () => ({ solved: false }) }),
+  });
+  await submit({ preventDefault() {} });
+  assert.equal(status.textContent, "Fill every box before checking.");
+  assert.equal(button.disabled, false);
+  input.value = "A";
+  await submit({ preventDefault() {} });
+  assert.equal(status.textContent, "Not quite. Try again.");
+  assert.equal(button.disabled, false);
+});

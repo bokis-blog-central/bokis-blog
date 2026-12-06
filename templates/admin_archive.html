@@ -76,7 +76,7 @@
     <details class="admin-block archive-admin-entry" id="boknections-entry-{{ e.id }}">
       <summary>Boknections cleared {{ e.cleared_at|date }}</summary>
       <div class="archive-admin-content">
-        <form method="post" action="{{ url_for('admin_boknections_archive_update', entry_id=e.id) }}" class="stack">
+        <form method="post" action="{{ url_for('admin_boknections_archive_update', entry_id=e.id) }}" class="stack" data-admin-search-form>
           <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
           <div class="field-group"><label for="bokn-date-{{ e.id }}">Date cleared</label><input id="bokn-date-{{ e.id }}" name="cleared_date" type="date" value="{{ e.cleared_at|iso }}" required></div>
           {% for i in range(1, 5) %}
@@ -87,6 +87,7 @@
             </fieldset>
           {% endfor %}
           <div class="field-group"><label for="archive-wild-{{ e.id }}">Wild card</label><input id="archive-wild-{{ e.id }}" name="wild" type="text" maxlength="40" value="{{ e.puzzle.wild }}" required></div>
+          {{ post_picker('boknections-' ~ e.id, e.post_id, (e.post_title ~ ' (by ' ~ e.post_author ~ ')') if e.post_id else '', 'Hint post (optional)') }}
           <div class="field-group"><label for="bokn-victors-{{ e.id }}">Original victors (one username per line)</label><textarea id="bokn-victors-{{ e.id }}" name="victors" rows="4" maxlength="20000">{{ e.victors }}</textarea></div>
           <div class="actions"><button class="button" type="submit">Save entry</button></div>
         </form>
@@ -102,13 +103,14 @@
   <details class="admin-block archive-admin-entry" id="add-boknections" {% if request.args.get('add') == 'boknections' %}open{% endif %}>
     <summary>Add a Boknections manually</summary>
     <div class="archive-admin-content">
-      <form method="post" action="{{ url_for('admin_boknections_archive_add') }}" class="stack">
+      <form method="post" action="{{ url_for('admin_boknections_archive_add') }}" class="stack" data-admin-search-form>
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         <div class="field-group"><label for="bokn-date-new">Date cleared (defaults to today)</label><input id="bokn-date-new" name="cleared_date" type="date"></div>
         {% for i in range(1, 5) %}
           <fieldset class="bokn-admin-category"><legend>Category {{ i }}</legend><div class="field-group"><label for="new-cat{{ i }}-title">Title</label><input id="new-cat{{ i }}-title" name="cat{{ i }}_title" type="text" maxlength="60" required></div>{% for j in range(1, 4) %}<div class="field-group"><label for="new-cat{{ i }}-{{ j }}">Word {{ j }}</label><input id="new-cat{{ i }}-{{ j }}" name="cat{{ i }}_word{{ j }}" type="text" maxlength="40" required></div>{% endfor %}</fieldset>
         {% endfor %}
         <div class="field-group"><label for="bokn-wild-new">Wild card</label><input id="bokn-wild-new" name="wild" type="text" maxlength="40" required></div>
+        {{ post_picker('boknections-new', none, '', 'Hint post (optional)') }}
         <div class="field-group"><label for="bokn-victors-new">Original victors</label><textarea id="bokn-victors-new" name="victors" rows="4" maxlength="20000"></textarea></div>
         <div class="actions"><button class="button" type="submit">Add to archive</button></div>
       </form>

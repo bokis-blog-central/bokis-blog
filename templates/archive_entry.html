@@ -29,10 +29,14 @@
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         <input type="hidden" name="guess" value="" data-crossword-guess>
         <button class="button" type="submit">Check answers</button>
+        {% if crossword.post_id %}<a class="button secondary" href="{{ url_for('post', post_id=crossword.post_id) }}">Hint</a>{% endif %}
         <p class="crossword-status" aria-live="polite" data-crossword-status></p>
       </form>
       {% elif not g.user %}<p><a href="{{ url_for('login', next=request.path) }}">Log in</a> to save progress and solve.</p>
-      {% else %}<p role="status">Solved!</p>{% endif %}
+        {% if crossword.post_id %}<p><a class="button secondary" href="{{ url_for('post', post_id=crossword.post_id) }}">Hint</a></p>{% endif %}
+      {% else %}<p role="status">Solved!</p>
+        {% if crossword.post_id %}<p><a class="button secondary" href="{{ url_for('post', post_id=crossword.post_id) }}">Hint</a></p>{% endif %}
+      {% endif %}
     </div>
   </section>
 </div>

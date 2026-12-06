@@ -2,6 +2,9 @@
 {% from "_macros.html" import post_row, pager with context %}
 {% from "_macros.html" import user_name %}
 {% block title %}{{ profile_user.username }} | {% endblock %}
+{% block extra_head %}
+  {% include "_post_fonts.html" %}
+{% endblock %}
 {% block page_theme %}--bg: {{ profile_user.profile_bg }}; --profile-text: {{ profile_user.profile_text }}; --ink: {{ profile_user.profile_text }}; --ink-soft: {{ profile_user.profile_text }}; --accent: {{ profile_user.profile_text }}; color: {{ profile_user.profile_text }};{% endblock %}
 {% block content %}
 <div class="wrap page profile-page">

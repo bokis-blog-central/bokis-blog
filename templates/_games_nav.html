@@ -1,4 +1,4 @@
-<nav class="score-tabs" aria-label="Games">
+<nav class="games-nav" aria-label="Games">
   <a href="{{ url_for('games') }}" {% if request.endpoint == 'games' %}aria-current="page"{% endif %}>Games</a>
   <a href="{{ url_for('scores') }}" {% if request.endpoint == 'scores' %}aria-current="page"{% endif %}>Scores</a>
 </nav>

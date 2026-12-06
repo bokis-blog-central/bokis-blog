@@ -1,13 +1,14 @@
+  {% from "_admin_macros.html" import post_picker %}
   <section class="admin-block" id="boknections" aria-labelledby="boknections-title">
     <h2 id="boknections-title">Wild Card Boknections</h2>
-    <p class="help">Four categories of three words, plus one wild card word that fits every category. Players get 10 attempts. Winners earn a flower by their name and a win on their profile. Changing the puzzle resets attempts and flowers.</p>
+    <p class="help">Four categories of three words, plus one wild card word that fits every category. Players get 10 attempts. Saving edits keeps progress; publishing a new puzzle archives the current one and resets attempts and flowers.</p>
     <form method="post" action="{{ url_for('admin_toggle_boknections') }}" class="actions">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <input type="hidden" name="enabled" value="{{ '0' if boknections_on else '1' }}">
       <p class="help"><strong>Status:</strong> {{ 'Shown on the Games page' if boknections_on else 'Hidden' }}.</p>
       <button class="button {{ 'secondary' if boknections_on else '' }}" type="submit">{{ 'Disable game' if boknections_on else 'Enable game' }}</button>
     </form>
-    <form method="post" action="{{ url_for('admin_save_boknections') }}" class="stack">
+    <form method="post" action="{{ url_for('admin_save_boknections') }}" class="stack" data-admin-search-form>
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       {% for i in range(1, 5) %}
         {% set cat = boknections_puzzle.categories[i - 1] if boknections_puzzle else none %}
@@ -29,7 +30,11 @@
         <label for="wild">Wild card (fits all four categories)</label>
         <input id="wild" name="wild" type="text" maxlength="40" required value="{{ boknections_puzzle.wild if boknections_puzzle else '' }}">
       </div>
-      <div class="actions"><button class="button" type="submit">{{ 'Save puzzle' if boknections_puzzle else 'Publish puzzle' }}</button></div>
+      {{ post_picker('live-boknections', boknections_puzzle.post_id if boknections_puzzle else none, boknections_post_label, 'Hint post (optional)') }}
+      <div class="actions">
+        <button class="button" type="submit" name="action" value="save">{{ 'Save edits' if boknections_puzzle else 'Publish puzzle' }}</button>
+        {% if boknections_puzzle %}<button class="button secondary" type="submit" name="action" value="publish" onclick="return confirm('Archive the current puzzle and reset players’ progress for a new puzzle?')">Publish new puzzle</button>{% endif %}
+      </div>
     </form>
     {% if g.user.is_admin %}
       {% if boknections_puzzle %}

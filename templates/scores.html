@@ -2,31 +2,40 @@
 {% from "_macros.html" import user_name %}
 {% block title %}Scores | {% endblock %}
 {% block content %}
-<div class="wrap page narrow">
-  {% include "_games_nav.html" %}
-  <h1 class="page-title">Scores</h1>
-  <p class="muted">Non-admin players with at least one victory ranked by victories.</p>
+<div class="wrap page">
+  <header class="games-header">
+    {% include "_games_nav.html" %}
+    <h1 class="page-title">Scores</h1>
+  </header>
+  <p class="muted">Top 100 non-admin players with at least one win, ranked by wins.</p>
 
-  <nav class="score-tabs" aria-label="Score games">
+  <nav class="games-nav score-tabs" aria-label="Score games">
     <a href="{{ url_for('scores', game='bokword') }}" {% if game == 'bokword' %}aria-current="page"{% endif %}>Bokword</a>
     {% if boknections_enabled %}<a href="{{ url_for('scores', game='boknections') }}" {% if game == 'boknections' %}aria-current="page"{% endif %}>Boknections</a>{% endif %}
     {% if bokopsaraki_enabled %}<a href="{{ url_for('scores', game='bokopsaraki') }}" {% if game == 'bokopsaraki' %}aria-current="page"{% endif %}>Hidden Bok</a>{% endif %}
   </nav>
 
-  {% if score_users %}
-    <ol class="ranked scores-list">
-      {% for score_user in score_users %}
-        <li>
-          <strong class="score-rank">{{ loop.index }}</strong>
-          <div class="score-user">
-            <a href="{{ url_for('profile', username=score_user.username) }}">{{ user_name(score_user.username, score_user.crossword_star) }}</a>
-            <strong>{{ score_user.victories }} {{ 'victory' if score_user.victories == 1 else 'victories' }}</strong>
-          </div>
-        </li>
-      {% endfor %}
-    </ol>
-  {% else %}
-    <p class="empty">No players have scores yet.</p>
-  {% endif %}
+  <div class="scores-grid">
+    {% for board in boards %}
+      <section class="score-board{% if game == board.key %} is-selected{% endif %}" aria-labelledby="score-{{ board.key }}">
+        <h2 class="section-title" id="score-{{ board.key }}">{{ board.label }}</h2>
+        {% if board.users %}
+          <ol class="ranked scores-list">
+            {% for score_user in board.users %}
+              <li>
+                <strong class="score-rank">{{ loop.index }}</strong>
+                <div class="score-user">
+                  <a href="{{ url_for('profile', username=score_user.username) }}">{{ user_name(score_user.username, score_user.crossword_star) }}</a>
+                  <strong>{{ score_user.victories }} {{ 'win' if score_user.victories == 1 else 'wins' }}</strong>
+                </div>
+              </li>
+            {% endfor %}
+          </ol>
+        {% else %}
+          <p class="empty">No players have scores yet.</p>
+        {% endif %}
+      </section>
+    {% endfor %}
+  </div>
 </div>
 {% endblock %}

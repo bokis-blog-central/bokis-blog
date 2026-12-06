@@ -54,7 +54,8 @@ function updateColorPreview(form) {
   const body = form.querySelector("[data-preview-body]");
   const bodyInput = form.elements.namedItem("body");
   const bioInput = form.elements.namedItem("bio");
-  if (body && bodyInput) body.textContent = bodyInput.value || "Your post body will use the selected body color.";
+  if (body && bodyInput && body.hasAttribute("data-post-preview")) renderPostPreview(body, bodyInput.value);
+  else if (body && bodyInput) body.textContent = bodyInput.value || "Your post body will use the selected body color.";
   if (body && bioInput) body.textContent = bioInput.value || "Your profile bio will appear here.";
 }
 
@@ -266,13 +267,16 @@ function initializeAdminCrosswordForm(form) {
   const cells = Array.from(form.querySelectorAll("[data-admin-crossword-cell]"));
   const gridInput = form.querySelector("[data-crossword-solution]");
   const cluesInput = form.querySelector("[data-crossword-clues]");
+  const alternateInput = form.querySelector("[data-crossword-alternate-clues]");
   const acrossContainer = form.querySelector("[data-admin-across-clues]");
   const downContainer = form.querySelector("[data-admin-down-clues]");
-  if (cells.length !== 225 || !gridInput || !cluesInput || !acrossContainer || !downContainer) return;
+  if (cells.length !== 225 || !gridInput || !cluesInput || !alternateInput || !acrossContainer || !downContainer) return;
 
   let clues = {};
+  let alternateClues = {};
   try {
     clues = JSON.parse(cluesInput.value || "{}");
+    alternateClues = JSON.parse(alternateInput.value || "{}");
   } catch {
     clues = {};
   }
@@ -383,6 +387,9 @@ function initializeAdminCrosswordForm(form) {
         .map((input) => [input.dataset.crosswordClue, input.closest("label").hidden ? "" : input.value]),
     );
     cluesInput.value = JSON.stringify(hints);
+    alternateInput.value = JSON.stringify(Object.fromEntries(
+      Object.entries(alternateClues).filter(([key]) => Object.prototype.hasOwnProperty.call(hints, key)),
+    ));
     const grid = currentGrid();
     gridInput.value = Array.from({ length: 15 }, (_, row) =>
       grid.slice(row * 15, (row + 1) * 15),
@@ -1054,8 +1061,240 @@ function initializeBoknections() {
   });
 }
 
+function renderPostPreview(container, text) {
+  container.replaceChildren();
+  if (!text.trim()) {
+    container.textContent = "Your post body will use the selected body color.";
+    return;
+  }
+  const tokens = /\[(?:font=([a-z0-9_-]{1,80})|size=([89]|[1-6][0-9]|7[0-2])|\/(font|size)|(\/?)(b|i|u|s))\]/gi;
+  const tags = { b: "strong", i: "em", u: "u", s: "s" };
+  text.replace(/\r\n/g, "\n").trim().split(/\n\s*\n/).forEach((part) => {
+    if (!part.trim()) return;
+    const paragraph = document.createElement("p");
+    const stack = [{ name: null, nodes: [] }];
+    const appendText = (value) => {
+      value.split("\n").forEach((line, index) => {
+        if (index) stack.at(-1).nodes.push(document.createElement("br"));
+        if (line) stack.at(-1).nodes.push(document.createTextNode(line));
+      });
+    };
+    let position = 0;
+    for (const match of part.trim().matchAll(tokens)) {
+      appendText(part.trim().slice(position, match.index));
+      const name = match[1] ? "font" : match[2] ? "size" : (match[3] || match[5]).toLowerCase();
+      const closing = match[3] || match[4];
+      if (!closing) {
+        stack.push({ name, opening: match[0], font: match[1], size: match[2], nodes: [] });
+      } else if (stack.length > 1 && stack.at(-1).name === name) {
+        const entry = stack.pop();
+        const element = document.createElement(name === "font" || name === "size" ? "span" : tags[name]);
+        if (entry.font) element.className = `post-font-${entry.font.toLowerCase()}`;
+        if (entry.size) element.style.fontSize = `${entry.size}px`;
+        element.append(...entry.nodes);
+        stack.at(-1).nodes.push(element);
+      } else appendText(match[0]);
+      position = match.index + match[0].length;
+    }
+    appendText(part.trim().slice(position));
+    while (stack.length > 1) {
+      const entry = stack.pop();
+      stack.at(-1).nodes.push(document.createTextNode(entry.opening), ...entry.nodes);
+    }
+    paragraph.append(...stack[0].nodes);
+    container.append(paragraph);
+  });
+}
+
+function serializePostEditor(editor) {
+  const runs = [];
+  function add(text, tags) {
+    if (!text) return;
+    const key = JSON.stringify(tags);
+    const last = runs.at(-1);
+    if (last && last.key === key) last.text += text;
+    else runs.push({ text, tags, key });
+  }
+  function walk(node, tags) {
+    if (node.nodeType === Node.TEXT_NODE) {
+      add(node.nodeValue.replace(/\u00a0/g, " "), tags);
+      return;
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE) return;
+    const name = node.tagName.toLowerCase();
+    if (name === "br") {
+      let placeholder = node;
+      while (placeholder.parentNode && placeholder.parentNode.childNodes.length === 1 &&
+             placeholder.parentNode !== editor && !/^(div|p)$/i.test(placeholder.parentNode.tagName)) {
+        placeholder = placeholder.parentNode;
+      }
+      if (!(placeholder.parentNode && placeholder.parentNode.childNodes.length === 1 &&
+            (placeholder.parentNode === editor || /^(div|p)$/i.test(placeholder.parentNode.tagName)))) add("\n", tags);
+      return;
+    }
+    if ((name === "div" || name === "p") && node.previousSibling) add("\n", []);
+    const formats = { b: "b", strong: "b", i: "i", em: "i", u: "u", s: "s", strike: "s", del: "s" };
+    let next = tags;
+    const font = name === "font" ? node.getAttribute("face") : null;
+    const style = node.style;
+    const styledFont = style && (style.fontFamily || "").replace(/["']/g, "").split(",")[0].trim();
+    const className = [...node.classList].find((item) => /^post-font-[a-z0-9_-]{1,80}$/.test(item));
+    if (font && /^post-font-[a-z0-9_-]{1,80}$/i.test(font)) {
+      next = [...next, `font=${font.slice(10).toLowerCase()}`];
+    } else if (styledFont && /^post-font-[a-z0-9_-]{1,80}$/i.test(styledFont)) {
+      next = [...next, `font=${styledFont.slice(10).toLowerCase()}`];
+    } else if (className) {
+      next = [...next, `font=${className.slice(10)}`];
+    }
+    if (formats[name]) next = [...next, formats[name]];
+    if (style && /^(?:[89]|[1-6][0-9]|7[0-2])px$/.test(style.fontSize)) {
+      next = [...next, `size=${parseInt(style.fontSize, 10)}`];
+    }
+    if (style && style.fontWeight) {
+      next = next.filter((tag) => tag !== "b");
+      if (style.fontWeight === "bold" || Number(style.fontWeight) >= 600) next = [...next, "b"];
+    }
+    if (style && style.fontStyle) {
+      next = next.filter((tag) => tag !== "i");
+      if (/^(italic|oblique)/.test(style.fontStyle)) next = [...next, "i"];
+    }
+    if (style && style.textDecorationLine) {
+      next = next.filter((tag) => tag !== "u" && tag !== "s");
+      if (style.textDecorationLine.includes("underline")) next = [...next, "u"];
+      if (style.textDecorationLine.includes("line-through")) next = [...next, "s"];
+    }
+    node.childNodes.forEach((child) => walk(child, next));
+  }
+  editor.childNodes.forEach((child) => walk(child, []));
+  const text = runs.map((run) => run.text).join("");
+  function formattedRange(start, end) {
+    let position = 0;
+    let active = [];
+    let result = "";
+    const close = (tag) => `[/${tag.startsWith("font=") ? "font" : tag.startsWith("size=") ? "size" : tag}]`;
+    runs.forEach((run) => {
+      const from = Math.max(start - position, 0);
+      const to = Math.min(end - position, run.text.length);
+      position += run.text.length;
+      if (from >= to) return;
+      let common = 0;
+      while (common < active.length && common < run.tags.length && active[common] === run.tags[common]) common++;
+      result += active.slice(common).reverse().map(close).join("");
+      result += run.tags.slice(common).map((tag) => `[${tag}]`).join("");
+      result += run.text.slice(from, to);
+      active = run.tags;
+    });
+    return result + [...active].reverse().map(close).join("");
+  }
+  let result = "";
+  let start = 0;
+  for (const match of text.matchAll(/\n[ \t]*\n/g)) {
+    result += formattedRange(start, match.index) + match[0];
+    start = match.index + match[0].length;
+  }
+  return result + formattedRange(start, text.length);
+}
+
+function initializePostEditor() {
+  const editor = document.querySelector("[data-post-editor]");
+  const body = document.getElementById("body");
+  const font = document.querySelector("[data-post-font]");
+  const applyFont = document.querySelector("[data-apply-post-font]");
+  const size = document.querySelector("[data-post-size]");
+  const applySize = document.querySelector("[data-apply-post-size]");
+  const status = document.querySelector("[data-post-font-status]");
+  if (!editor || !body || !font || !applyFont || !size || !applySize || !status) return false;
+  const form = body.form;
+  let savedRange = null;
+  let changed = false;
+  let pendingSize = null;
+  const sync = () => {
+    if (pendingSize !== null) {
+      // fontSize accepts only HTML sizes 1-7; replace its marker with the chosen pixel size.
+      editor.querySelectorAll('font[size="7"]').forEach((element) => {
+        element.removeAttribute("size");
+        element.style.fontSize = `${pendingSize}px`;
+      });
+    }
+    if (changed) body.value = serializePostEditor(editor);
+    body.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  document.addEventListener("selectionchange", () => {
+    const selection = window.getSelection();
+    if (selection.rangeCount && editor.contains(selection.anchorNode) && editor.contains(selection.focusNode)) {
+      savedRange = selection.getRangeAt(0).cloneRange();
+    }
+  });
+  const command = (name, value = null) => {
+    editor.focus();
+    if (savedRange) {
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(savedRange);
+    }
+    if (!document.execCommand(name, false, value)) {
+      status.textContent = "Could not apply formatting. Select text in the post and try again.";
+      return;
+    }
+    status.textContent = "";
+    changed = true;
+    const selection = window.getSelection();
+    if (selection.rangeCount && editor.contains(selection.anchorNode)) savedRange = selection.getRangeAt(0).cloneRange();
+    sync();
+  };
+  form.querySelectorAll('[data-format-target="body"]').forEach((button) => {
+    button.addEventListener("mousedown", (event) => event.preventDefault());
+    button.addEventListener("click", () => command({
+      b: "bold", i: "italic", u: "underline", s: "strikeThrough",
+    }[button.dataset.formatTag]));
+  });
+  applyFont.addEventListener("mousedown", (event) => event.preventDefault());
+  applyFont.addEventListener("click", () => {
+    if (!font.value) {
+      status.textContent = "Choose a font first.";
+      return;
+    }
+    command("fontName", `post-font-${font.value}`);
+  });
+  applySize.addEventListener("mousedown", (event) => event.preventDefault());
+  applySize.addEventListener("click", () => {
+    if (!/^(?:[89]|[1-6][0-9]|7[0-2])$/.test(size.value)) {
+      status.textContent = "Choose a whole number from 8 to 72 pixels.";
+      return;
+    }
+    pendingSize = Number(size.value);
+    command("fontSize", "7");
+  });
+  editor.addEventListener("input", () => {
+    changed = true;
+    sync();
+  });
+  editor.addEventListener("paste", (event) => {
+    event.preventDefault();
+    command("insertText", event.clipboardData.getData("text/plain"));
+  });
+  editor.addEventListener("drop", (event) => {
+    event.preventDefault();
+    status.textContent = "Paste text into the editor instead of dropping it.";
+  });
+  form.addEventListener("submit", (event) => {
+    if (!body.value.trim() || body.value.length > body.maxLength) {
+      event.preventDefault();
+      status.textContent = !body.value.trim() ? "Enter a post." : "The post exceeds the 20,000-character limit, including formatting.";
+      editor.focus();
+    }
+  });
+  body.hidden = true;
+  body.required = false;
+  editor.hidden = false;
+  document.getElementById("post-label").addEventListener("click", () => editor.focus());
+  return true;
+}
+
 function initializeFormatting() {
+  const richPost = initializePostEditor();
   document.querySelectorAll("[data-format-target]").forEach((button) => {
+    if (richPost && button.dataset.formatTarget === "body") return;
     button.addEventListener("click", () => {
       const input = document.getElementById(button.dataset.formatTarget);
       if (!input) return;
@@ -1068,6 +1307,37 @@ function initializeFormatting() {
       input.setSelectionRange(start + tag.length + 2, start + tag.length + 2 + selected.length);
       input.dispatchEvent(new Event("input", { bubbles: true }));
     });
+  });
+  if (richPost) return;
+  const font = document.querySelector("[data-post-font]");
+  const applyFont = document.querySelector("[data-apply-post-font]");
+  const status = document.querySelector("[data-post-font-status]");
+  if (!font || !applyFont || !status) return;
+  const body = document.getElementById("body");
+  if (!body) return;
+  applyFont.addEventListener("click", () => {
+    if (!font.value) {
+      status.textContent = "Choose a font first.";
+      return;
+    }
+    const start = body.selectionStart;
+    const end = body.selectionEnd;
+    const selected = body.value.slice(start, end);
+    const opening = `[font=${font.value}]`;
+    const closing = "[/font]";
+    const formatted = selected
+      ? selected.split(/(\n[ \t]*\n)/).map((part, index) =>
+        index % 2 === 0 && part ? `${opening}${part}${closing}` : part).join("")
+      : `${opening}${closing}`;
+    if (body.value.length - selected.length + formatted.length > body.maxLength) {
+      status.textContent = "The font tags would exceed the post's character limit.";
+      return;
+    }
+    status.textContent = "";
+    body.setRangeText(formatted, start, end, "select");
+    body.focus();
+    if (!selected) body.setSelectionRange(start + opening.length, start + opening.length);
+    body.dispatchEvent(new Event("input", { bubbles: true }));
   });
 }
 
@@ -1189,7 +1459,7 @@ function initializeHiddenBok() {
     event.preventDefault();
     clearTimeout(timer);
     timer = null;
-    const button = form.querySelector("button");
+    const button = root.querySelector("[data-hidden-check]");
     button.disabled = true;
     try {
       await pending;

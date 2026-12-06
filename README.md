@@ -10,15 +10,32 @@ A small multi-user blog built with Flask and SQLite.
 - The sign-up page is locked behind a signup password that only the admin knows.
 - Home page: the featured post, "Most to say this week" (the most words published
   in the last 7 days), the 4 most liked posts of the last 7 days, and the latest
-  post by an admin, in that order.
+  post by an admin, in that order. Post excerpts retain their text formatting.
 - Games page: Bokword, Boknections and Hidden Bok, plus a link to Scores.
   Admin-controlled game visibility still applies.
 - Explore page: search posts (title, text, author) and users, or browse posts and
   users with independent pagination. Results appear side by side on larger screens
   and stack on mobile. When both are shown, the users page size is fitted to the
   posts list where possible. Posts can be sorted by newest or most liked.
-- Write, edit and delete your own posts. Use the buttons or `[b]bold[/b]` and
-  `[i]italic[/i]`, `[u]underline[/u]` and `[s]strike-through[/s]` tags in post bodies.
+- Write, edit and delete your own posts. Select text in the visual post editor
+  and use the formatting buttons or choose a font. The preview shows the same
+  formatting. The default font is Literata and the default body text size is
+  16 pixels; selected text can be sized from 8 to 72 pixels. Without JavaScript,
+  the editor uses `[b]bold[/b]`, `[i]italic[/i]`, `[u]underline[/u]`,
+  `[s]strike-through[/s]` and `[size=20]sized text[/size]` tags.
+  Wingdings, Wingdings 2, Wingdings 3, Webdings, Impact, Jokerman and Comic Sans
+  MS are available when installed on the reader's device. To serve fonts to all
+  readers, place font files licensed for web distribution in `static/fonts/`
+  (`.woff2`, `.woff`, `.ttf` or `.otf`); they appear in the font selector.
+  If the folder is absent, the site logs a warning and uses locally installed fonts.
+  Name files after a listed font (for example `Wingdings 2.woff2` or
+  `Comic Sans MS.woff2`) to use them for that option. Name variants with a
+  shared family name and a suffix such as `-Regular`, `-Bold`, `-Italic` or
+  `-BoldItalic` (for example `My Font-Bold.ttf`). These become one font option
+  and are used automatically for bold and italic text. The standard Windows
+  Comic Sans and Wingdings filenames are also recognized. Other filenames appear
+  as separate options. Keep the files and their names in place when deploying so
+  existing posts continue to display them. Font files are not included.
   Posts support an image (including GIFs), a YouTube or Vimeo video or a direct
   HTTPS MP4/WebM video link, custom title,
   text, background, accent and surface colors, and comments. The site header and
@@ -53,11 +70,17 @@ A small multi-user blog built with Flask and SQLite.
   chains: enter a `~!conn` tag in a connected answer's optional clue to continue
   it. Each target has at most one incoming connection; cycles are not allowed.
   A snake clue's length counts each shared grid cell only once.
+  Authors can select an existing post as an optional hint. Players can open it
+  from the puzzle, and it becomes the related post when the puzzle is archived.
 - Wild Card Boknections: an admin-togglable monthly game on the Games page. Drag
   13 words into four 3-word categories plus the one wild card that fits all of
   them. Each user has 10 checks and can check categories one at a time; correct categories lock and reveal their titles.
-  Solvers earn a flower by their username and a win on their profile. Saving a new
-  puzzle in the admin page resets attempts and flowers but keeps win counts.
+  Solvers earn a flower by their username and a win on their profile. Saving
+  edits preserves progress, including placed words corrected by the author.
+  Publishing a new puzzle archives the current one and resets attempts and
+  flowers but keeps win counts. Authors can select an existing post as an
+  optional hint; it becomes the related post in the archive. Guest authors can
+  choose hint posts for their assigned games.
 - Hidden Bok: an admin-togglable word or phrase puzzle with two multi-paragraph
   hints. Admins decide when the alternate hint is available; each player can
   switch between the hints, with their choice saved to their account.
@@ -70,8 +93,9 @@ A small multi-user blog built with Flask and SQLite.
   victory; replacing the puzzle archives it and clears current badges. Existing
   word-ladder victory totals are retained, but old ladder puzzles are not
   converted to Hidden Bok puzzles.
-- Scores page: logged-in users can view separate Bokword, Boknections and Hidden Bok rankings
-  for non-admin players with at least one victory in that game. Tabs for hidden games are hidden, while
+- Scores page: logged-in users can view the top 100 non-admin players with at least one
+  win in Bokword, Boknections or Hidden Bok, side by side on larger screens or by
+  selecting a ranking on mobile. Tabs for hidden games are hidden, while
   saved scores remain available. Admins can manually adjust cumulative victory counts
   from the Admin page.
 - Game archives: cleared Bokwords and replaced Boknections and Hidden Bok puzzles

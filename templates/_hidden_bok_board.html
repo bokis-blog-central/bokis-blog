@@ -4,7 +4,7 @@
   {% if alternate_hint %}
     <div class="hidden-bok-hint" data-alternate-hint {% if not use_alternate_hint %}hidden{% endif %}>{{ alternate_hint|formatted_paragraphs }}</div>
   {% endif %}
-  <form data-hidden-form>
+  <form id="hidden-bok-answer-form" data-hidden-form>
     <div class="hidden-bok-words" role="group" aria-label="Answer boxes">
       {% for word in cells %}
         {% set word_number = loop.index %}
@@ -19,15 +19,21 @@
         </div>
       {% endfor %}
     </div>
-    {% if g.user %}
-      {% if solved %}
-        <p role="status">Solved!</p>
-      {% else %}
-        <button class="button" type="submit">Check answer</button>
-        <p class="crossword-status" aria-live="polite" data-hidden-status></p>
-      {% endif %}
-    {% else %}
-      <p><a href="{{ url_for('login', next=request.path) }}">Log in</a> to play.</p>
-    {% endif %}
   </form>
+  <div class="bokn-controls">
+    {% if g.user %}
+      {% if solved %}<p role="status">Solved!</p>
+      {% else %}<button class="button" type="submit" form="hidden-bok-answer-form" data-hidden-check>Check answer</button>{% endif %}
+    {% else %}<p><a href="{{ url_for('login', next=request.path) }}">Log in</a> to play.</p>{% endif %}
+    {% if hint_toggle_url is defined %}
+      <form method="post" action="{{ hint_toggle_url }}" data-hidden-hint-form>
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="version" value="{{ version }}">
+        <input type="hidden" name="enabled" value="{{ '0' if use_alternate_hint else '1' }}">
+        <button type="submit" class="button secondary">{{ 'Show primary hint' if use_alternate_hint else 'Show alternate hint' }}</button>
+        <span class="help" role="status" data-hidden-hint-status></span>
+      </form>
+    {% endif %}
+    {% if g.user and not solved %}<p class="crossword-status" aria-live="polite" data-hidden-status></p>{% endif %}
+  </div>
 </div>

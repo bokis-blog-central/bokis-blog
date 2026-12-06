@@ -2,8 +2,10 @@
 {% block title %}Games | {% endblock %}
 {% block content %}
 <div class="wrap page home-sections">
-  {% include "_games_nav.html" %}
-  <h1 class="page-title">Games</h1>
+  <header class="games-header">
+    {% include "_games_nav.html" %}
+    <h1 class="page-title">Games</h1>
+  </header>
   <section class="bokword" id="bokword" aria-labelledby="bokword-title">
     <h2 class="section-title" id="bokword-title">Solve the Weekly Bokword for a star next to your name</h2>
     <p class="help">or visit the <a href="{{ url_for('bokword_archive') }}">game archive</a> to play old puzzles</p>
@@ -17,17 +19,20 @@
         {% if g.user %}
           {% if crossword_completed %}
             <p class="crossword-complete" role="status">Puzzle solved!! You earned a <span class="achievement-star" aria-hidden="true">★</span> by your name!</p>
+            {% if crossword.post_id %}<p><a class="button secondary" href="{{ url_for('post', post_id=crossword.post_id) }}">Hint</a></p>{% endif %}
           {% else %}
             <form class="crossword-solve-form" method="post" action="{{ url_for('solve_crossword') }}" data-crossword-solve-form>
               <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
               <input type="hidden" name="version" value="{{ crossword.version }}">
               <input type="hidden" name="guess" value="" data-crossword-guess>
               <button class="button" type="submit">Check answers</button>
+              {% if crossword.post_id %}<a class="button secondary" href="{{ url_for('post', post_id=crossword.post_id) }}">Hint</a>{% endif %}
               <p class="crossword-status" aria-live="polite" data-crossword-status></p>
             </form>
           {% endif %}
         {% else %}
           <p class="help"><a href="{{ url_for('login', next=url_for('games') ~ '#bokword') }}">Log in</a> to solve the puzzle and earn a star by your name.</p>
+          {% if crossword.post_id %}<p><a class="button secondary" href="{{ url_for('post', post_id=crossword.post_id) }}">Hint</a></p>{% endif %}
         {% endif %}
       </div>
     {% else %}
@@ -93,12 +98,16 @@
           <p class="crossword-complete" role="status">Solved!! You earned a <span class="achievement-flower" aria-hidden="true">✿</span> by your name!</p>
         {% elif boknections.over %}
           <p class="crossword-complete" role="status">You are out of attempts. The answers are shown above; better luck next month!</p>
-        {% else %}
-          <div class="bokn-controls">
-            <button class="button" type="button" data-bokn-check disabled>Check</button>
-            <p class="crossword-status" aria-live="polite" data-bokn-status>Attempts left: {{ boknections.attempts_left }} of {{ boknections.attempts_max }}.</p>
-          </div>
         {% endif %}
+        <div class="bokn-controls">
+          {% if g.user and not boknections.solved and not boknections.over %}
+            <button class="button" type="button" data-bokn-check disabled>Check</button>
+          {% endif %}
+          {% include "_boknections_hint.html" %}
+          {% if g.user and not boknections.solved and not boknections.over %}
+            <p class="crossword-status" aria-live="polite" data-bokn-status>Attempts left: {{ boknections.attempts_left }} of {{ boknections.attempts_max }}.</p>
+          {% endif %}
+        </div>
       </div>
     {% else %}
       <div class="bokword-placeholder">
@@ -117,15 +126,9 @@
         {% set shape = bokopsaraki.shape %}
         {% set hint = bokopsaraki.puzzle.hint %}
         {% if bokopsaraki.puzzle.alternate_hint_available and bokopsaraki.puzzle.alternate_hint %}
-          <form method="post" action="{{ url_for('select_hidden_bok_hint') }}" data-hidden-hint-form class="actions">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-            <input type="hidden" name="version" value="{{ bokopsaraki.puzzle.version }}">
-            <input type="hidden" name="enabled" value="{{ '0' if bokopsaraki.use_alternate_hint else '1' }}">
-            <button type="submit" class="button secondary">{{ 'Show primary hint' if bokopsaraki.use_alternate_hint else 'Show alternate hint' }}</button>
-            <span class="help" role="status" data-hidden-hint-status></span>
-          </form>
           {% set alternate_hint = bokopsaraki.puzzle.alternate_hint %}
           {% set use_alternate_hint = bokopsaraki.use_alternate_hint %}
+          {% set hint_toggle_url = url_for('select_hidden_bok_hint') %}
         {% endif %}
         {% set answer = bokopsaraki.answer %}
         {% set cells = bokopsaraki.cells %}

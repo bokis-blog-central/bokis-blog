@@ -4,6 +4,7 @@
 <div class="wrap page">
   <p><a href="{{ url_for('boknections_archive') }}">&larr; Boknections archive</a></p>
   <h1 class="page-title">Boknections cleared {{ entry.cleared_at|date }}</h1>
+  {% if entry.post_id %}<p>Related post: <a href="{{ url_for('post', post_id=entry.post_id) }}">{{ post_label }}</a></p>{% endif %}
   <p>Original victors: {% for name in victors %}{% if name in existing_users %}<a href="{{ url_for('profile', username=name) }}">{{ name }}</a>{% else %}{{ name }}{% endif %}{% if not loop.last %}, {% endif %}{% else %}none{% endfor %}</p>
   {% if archive_won %}<p role="status">Archive victory earned.</p>{% endif %}
   {% if g.user %}{% set archive_game = 'boknections' %}{% include "_archive_reset.html" %}{% endif %}
@@ -36,10 +37,14 @@
     {% if boknections.pool %}
       <div class="bokn-pool" data-bokn-pool aria-label="Words to place">{% for word in boknections.pool %}<button class="bokn-tile" type="button" draggable="true" data-bokn-tile data-word="{{ word }}" {% if not g.user %}disabled{% endif %}>{{ word }}</button>{% endfor %}</div>
     {% endif %}
-    {% if not g.user %}<p><a href="{{ url_for('login', next=request.path) }}">Log in</a> to play.</p>
-    {% elif boknections.solved %}<p role="status">Solved!</p>
-    {% elif boknections.over %}<p role="status">Out of attempts. Reset to try again.</p>
-    {% else %}<div class="bokn-controls"><button class="button" type="button" data-bokn-check disabled>Check</button><p class="crossword-status" aria-live="polite" data-bokn-status>Attempts left: {{ boknections.attempts_left }} of {{ boknections.attempts_max }}.</p></div>{% endif %}
+    <div class="bokn-controls">
+      {% if not g.user %}<p><a href="{{ url_for('login', next=request.path) }}">Log in</a> to play.</p>
+      {% elif boknections.solved %}<p role="status">Solved!</p>
+      {% elif boknections.over %}<p role="status">Out of attempts. Reset to try again.</p>
+      {% else %}<button class="button" type="button" data-bokn-check disabled>Check</button>{% endif %}
+      {% include "_boknections_hint.html" %}
+      {% if g.user and not boknections.solved and not boknections.over %}<p class="crossword-status" aria-live="polite" data-bokn-status>Attempts left: {{ boknections.attempts_left }} of {{ boknections.attempts_max }}.</p>{% endif %}
+    </div>
   </section>
 </div>
 {% endblock %}

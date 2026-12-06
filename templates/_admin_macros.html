@@ -1,4 +1,4 @@
-{% macro crossword_fields(rows, clues) %}
+{% macro crossword_fields(rows, clues, alternate_clues={}) %}
   <div class="admin-crossword-grid" role="group" aria-label="15 by 15 crossword solution editor" data-admin-crossword-grid>
     {% for row in range(15) %}
       {% for col in range(15) %}
@@ -14,15 +14,16 @@
   </div>
   <input type="hidden" name="grid" value="" data-crossword-solution>
   <textarea name="clues" hidden data-crossword-clues>{{ clues|tojson if rows else '{}' }}</textarea>
+  <textarea name="alternate_clues" hidden data-crossword-alternate-clues>{{ alternate_clues|tojson if rows else '{}' }}</textarea>
   <div class="crossword-clue-editor">
     <section><h3>Across hints</h3><div data-admin-across-clues></div></section>
     <section><h3>Down hints</h3><div data-admin-down-clues></div></section>
   </div>
 {% endmacro %}
 
-{% macro post_picker(uid, post_id, label) %}
+{% macro post_picker(uid, post_id, label, title='Related post') %}
   <div class="field-group">
-    <label for="post-search-{{ uid }}">Related post (search by title or author)</label>
+    <label for="post-search-{{ uid }}">{{ title }} (search by title or author)</label>
     <input id="post-search-{{ uid }}" type="search" autocomplete="off" maxlength="100"
            placeholder="Type at least two characters" data-admin-search
            data-search-url="{{ url_for('search_admin_posts') }}"

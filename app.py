@@ -4,6 +4,7 @@ Run it with:   flask --app app run
 Full setup steps are in README.md.
 """
 import json
+import hashlib
 import hmac
 import os
 import random
@@ -15,7 +16,8 @@ import uuid
 import unicodedata
 from datetime import datetime
 from functools import wraps
-from urllib.parse import parse_qs, urlsplit
+from html.parser import HTMLParser
+from urllib.parse import parse_qs, quote, urlsplit
 
 import click
 import regex
@@ -28,6 +30,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 INSTANCE_DIR = os.environ.get(
     "BLOG_DATA_DIR", os.path.join(BASE_DIR, "instance"))
 UPLOAD_DIR = os.path.join(INSTANCE_DIR, "uploads")
+FONT_DIR = os.path.join(BASE_DIR, "static", "fonts")
 os.makedirs(INSTANCE_DIR, exist_ok=True)
 os.makedirs(UPLOAD_DIR, exist_ok=True)
 DB_PATH = os.environ.get("BLOG_DB", os.path.join(INSTANCE_DIR, "blog.db"))
@@ -159,6 +162,8 @@ CREATE TABLE IF NOT EXISTS crossword_state (
     id         INTEGER PRIMARY KEY CHECK (id = 1),
     solution   TEXT NOT NULL,
     clues      TEXT NOT NULL,
+    alternate_clues TEXT NOT NULL DEFAULT '{}',
+    post_id    INTEGER REFERENCES posts(id) ON DELETE SET NULL,
     version    INTEGER NOT NULL DEFAULT 1,
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
@@ -181,6 +186,7 @@ CREATE TABLE IF NOT EXISTS bokword_archive (
     id         INTEGER PRIMARY KEY,
     solution   TEXT NOT NULL,
     clues      TEXT NOT NULL,
+    alternate_clues TEXT NOT NULL DEFAULT '{}',
     victors    TEXT NOT NULL DEFAULT '[]',
     post_id    INTEGER REFERENCES posts(id) ON DELETE SET NULL,
     cleared_at TEXT NOT NULL DEFAULT (datetime('now')),
@@ -191,6 +197,7 @@ CREATE TABLE IF NOT EXISTS boknections_archive (
     id         INTEGER PRIMARY KEY,
     puzzle     TEXT NOT NULL,
     victors    TEXT NOT NULL DEFAULT '[]',
+    post_id    INTEGER REFERENCES posts(id) ON DELETE SET NULL,
     cleared_at TEXT NOT NULL DEFAULT (datetime('now')),
     position   INTEGER NOT NULL DEFAULT 0
 );
@@ -198,6 +205,7 @@ CREATE TABLE IF NOT EXISTS boknections_archive (
 CREATE TABLE IF NOT EXISTS boknections_state (
     id         INTEGER PRIMARY KEY CHECK (id = 1),
     puzzle     TEXT NOT NULL,
+    post_id    INTEGER REFERENCES posts(id) ON DELETE SET NULL,
     version    INTEGER NOT NULL DEFAULT 1,
     archive_id INTEGER REFERENCES boknections_archive(id) ON DELETE SET NULL,
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
@@ -315,6 +323,13 @@ def migrate_db():
         "crossword_completions": {
             "guess": "TEXT",
         },
+        "crossword_state": {
+            "alternate_clues": "TEXT NOT NULL DEFAULT '{}'",
+            "post_id": "INTEGER REFERENCES posts(id) ON DELETE SET NULL",
+        },
+        "bokword_archive": {
+            "alternate_clues": "TEXT NOT NULL DEFAULT '{}'",
+        },
         "hidden_bok_progress": {
             "cells": "TEXT",
         },
@@ -328,6 +343,10 @@ def migrate_db():
         },
         "boknections_state": {
             "archive_id": "INTEGER REFERENCES boknections_archive(id) ON DELETE SET NULL",
+            "post_id": "INTEGER REFERENCES posts(id) ON DELETE SET NULL",
+        },
+        "boknections_archive": {
+            "post_id": "INTEGER REFERENCES posts(id) ON DELETE SET NULL",
         },
         "comments": {
             "image": "TEXT",
@@ -475,13 +494,15 @@ def viewer_id():
 
 def get_crossword():
     row = db().execute(
-        "SELECT solution, clues, version, updated_at FROM crossword_state WHERE id = 1"
+        "SELECT solution, clues, alternate_clues, post_id, version, updated_at FROM crossword_state WHERE id = 1"
     ).fetchone()
     if row is None or row["solution"] == "#" * 225:
         return None
     return {
         "solution": row["solution"],
         "clues": json.loads(row["clues"]),
+        "alternate_clues": json.loads(row["alternate_clues"]),
+        "post_id": row["post_id"],
         "version": row["version"],
         "updated_at": row["updated_at"],
     }
@@ -650,6 +671,18 @@ def validate_crossword(solution_text, clues_text):
     return solution, normalized_clues, None
 
 
+def validate_alternate_clues(raw, clues):
+    try:
+        alternate = json.loads(raw or "{}")
+    except (TypeError, json.JSONDecodeError):
+        return None, "The alternate clue data is invalid."
+    if (not isinstance(alternate, dict) or set(alternate) - set(clues)
+            or any(not isinstance(value, str) or len(value.strip()) > 200
+                   or CONN_TAG_RE.search(value) for value in alternate.values())):
+        return None, "Alternate clues must be at most 200 characters and cannot contain connection tags."
+    return {key: value.strip() for key, value in alternate.items() if value.strip()}, None
+
+
 # ----------------------------------------------------------------------
 # Wild Card Boknections (monthly game)
 # ----------------------------------------------------------------------
@@ -725,11 +758,11 @@ def fish_usernames():
 
 def get_boknections():
     row = db().execute(
-        "SELECT puzzle, version FROM boknections_state WHERE id = 1").fetchone()
+        "SELECT puzzle, post_id, version FROM boknections_state WHERE id = 1").fetchone()
     if row is None:
         return None
     data = json.loads(row["puzzle"])
-    return {"categories": data["categories"], "wild": data["wild"],
+    return {"categories": data["categories"], "wild": data["wild"], "post_id": row["post_id"],
             "version": row["version"]}
 
 
@@ -759,7 +792,8 @@ def validate_boknections_form(form):
     everything = [w for c in categories for w in c["words"]] + [wild]
     if len({w.casefold() for w in everything}) != len(everything):
         return None, "All 13 words must be different from each other."
-    return {"categories": categories, "wild": wild}, None
+    puzzle = {"categories": categories, "wild": wild}
+    return puzzle, None
 
 
 def get_boknections_progress(user_id, version):
@@ -827,6 +861,7 @@ def boknections_board(puzzle, progress):
     return {
         "prepared": True,
         "version": puzzle["version"],
+        "post_id": puzzle.get("post_id"),
         "locked": shown,
         "wild": puzzle["wild"] if wild_shown else None,
         "wild_missed": over and not progress["wild_found"],
@@ -1032,7 +1067,7 @@ def load_user_and_check_csrf():
 def security_headers(resp):
     resp.headers["Content-Security-Policy"] = (
         "default-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
-        "font-src https://fonts.gstatic.com; img-src 'self' data:; "
+        "font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; "
         "frame-src https://www.youtube-nocookie.com https://player.vimeo.com; media-src 'self' https:; "
         "form-action 'self'; frame-ancestors 'none'; base-uri 'self'")
     resp.headers["X-Content-Type-Options"] = "nosniff"
@@ -1054,7 +1089,10 @@ def inject_site():
         unread = db().execute(
             "SELECT COUNT(*) FROM notifications WHERE user_id = ? AND is_read = 0",
             (g.user["id"],)).fetchone()[0]
-    return {"site_name": app.config["SITE_NAME"], "unread_notifications": unread}
+    context = {"site_name": app.config["SITE_NAME"], "unread_notifications": unread}
+    if request.endpoint in ("post", "new_post", "edit_post", "home", "explore", "profile"):
+        context["post_fonts"] = available_post_fonts()
+    return context
 
 
 def parse_ts(value):
@@ -1084,10 +1122,117 @@ def readtime_filter(text):
 
 @app.template_filter("excerpt")
 def excerpt_filter(text, length=190):
-    flat = " ".join(formatted_inline(text).striptags().split())
+    formatted = formatted_inline(text)
+    flat = " ".join(formatted.striptags().split())
     if len(flat) <= length:
-        return flat
-    return flat[:length].rsplit(" ", 1)[0].rstrip(".,;:!? ") + "..."
+        return formatted
+    
+    # Truncate formatted HTML while preserving tags and respecting word boundaries
+    # First, find where to truncate the plain text version
+    truncated_text = flat[:length].rsplit(" ", 1)[0].rstrip(".,;:!? ")
+    target_length = len(truncated_text)
+    
+    # Now truncate the HTML to match this length
+    char_count = 0
+    truncated_html = ""
+    in_tag = False
+    tag_buffer = ""
+    open_tags = []
+    
+    for char in str(formatted):
+        if char == "<":
+            in_tag = True
+            tag_buffer = "<"
+            truncated_html += char
+        elif char == ">" and in_tag:
+            in_tag = False
+            tag_buffer += char
+            truncated_html += char
+            
+            # Track opening and closing tags for proper nesting
+            if tag_buffer.startswith("</"):
+                # Closing tag
+                tag_name = tag_buffer[2:-1].split()[0].lower()
+                if open_tags and open_tags[-1] == tag_name:
+                    open_tags.pop()
+            else:
+                # Opening tag (not self-closing)
+                tag_name = tag_buffer[1:-1].split()[0].lower()
+                if not tag_buffer.endswith("/>"):
+                    open_tags.append(tag_name)
+            tag_buffer = ""
+        elif in_tag:
+            tag_buffer += char
+            truncated_html += char
+        else:
+            # Only count characters outside of tags
+            if char_count >= target_length:
+                break
+            truncated_html += char
+            char_count += 1
+    
+    # Close any remaining open tags
+    for tag in reversed(open_tags):
+        truncated_html += f"</{tag}>"
+    
+    # Add ellipsis
+    truncated_html += "..."
+    
+    return Markup(truncated_html)
+
+
+@app.template_filter("home_excerpt")
+def home_excerpt_filter(text, length=190):
+    class ExcerptParser(HTMLParser):
+        def __init__(self):
+            super().__init__(convert_charrefs=True)
+            self.tags = []
+            self.runs = []
+            self.pending_space = None
+
+        def handle_starttag(self, tag, attrs):
+            self.tags.append((tag, self.get_starttag_text()))
+
+        def handle_endtag(self, tag):
+            if self.tags and self.tags[-1][0] == tag:
+                self.tags.pop()
+
+        def handle_data(self, data):
+            for part in re.findall(r"\s+|\S+", data):
+                if part.isspace():
+                    if self.runs and self.pending_space is None:
+                        self.pending_space = tuple(self.tags)
+                else:
+                    if self.pending_space is not None:
+                        self.runs.append((" ", self.pending_space))
+                    self.runs.append((part, tuple(self.tags)))
+                    self.pending_space = None
+
+    parser = ExcerptParser()
+    parser.feed(str(formatted_inline(text)))
+    parser.close()
+    flat = "".join(part for part, _ in parser.runs)
+    truncated = len(flat) > length
+    target = flat[:length].rsplit(" ", 1)[0].rstrip(".,;:!? ") if truncated else flat
+    remaining = len(target)
+    result = Markup("")
+    active = ()
+    for part, tags in parser.runs:
+        if remaining <= 0:
+            break
+        common = 0
+        while common < len(active) and common < len(tags) and active[common] == tags[common]:
+            common += 1
+        for tag, _ in reversed(active[common:]):
+            result += Markup("</{}>").format(tag)
+        for _, opening in tags[common:]:
+            result += Markup(opening)
+        result += escape(part[:remaining])
+        remaining -= len(part)
+        active = tags
+    for tag, _ in reversed(active):
+        result += Markup("</{}>").format(tag)
+    return result + ("..." if truncated else "")
 
 
 @app.template_filter("paragraphs")
@@ -1100,30 +1245,116 @@ def paragraphs_filter(text):
     return Markup(html)
 
 
+POST_LOCAL_FONTS = (
+    ("wingdings", "Wingdings"),
+    ("wingdings2", "Wingdings 2"),
+    ("wingdings3", "Wingdings 3"),
+    ("webdings", "Webdings"),
+    ("impact", "Impact"),
+    ("jokerman", "Jokerman"),
+    ("comicsans", "Comic Sans MS"),
+)
+FONT_EXTENSIONS = {".woff2", ".woff", ".ttf", ".otf"}
+
+
+def available_post_fonts():
+    fonts = [{"id": key, "label": name, "local": name, "variants": [], "aliases": []}
+             for key, name in POST_LOCAL_FONTS]
+    builtins = {font["id"]: font for font in fonts}
+    try:
+        with os.scandir(FONT_DIR) as entries:
+            files = sorted((entry.name for entry in entries
+                            if entry.is_file(follow_symlinks=False)
+                            and os.path.splitext(entry.name)[1].lower() in FONT_EXTENSIONS),
+                           key=str.casefold)
+    except FileNotFoundError:
+        app.logger.warning("Post font directory is missing: %s", FONT_DIR)
+        return fonts
+    groups = {}
+    special = {
+        "comic": ("comicsans", 400, "normal"),
+        "comicbd": ("comicsans", 700, "normal"),
+        "comici": ("comicsans", 400, "italic"),
+        "comicz": ("comicsans", 700, "italic"),
+        "wingding": ("wingdings", 400, "normal"),
+        "wingdng2": ("wingdings2", 400, "normal"),
+        "wingdng3": ("wingdings3", 400, "normal"),
+    }
+    for filename in files:
+        stem = os.path.splitext(filename)[0]
+        match = re.match(r"^(.*?)[ _.-]+(regular|bold[ _.-]*italic|bold[ _.-]*oblique|bold|italic|oblique)$",
+                         stem, re.IGNORECASE)
+        if stem.casefold() in special:
+            family, weight, style = special[stem.casefold()]
+        else:
+            family = match.group(1) if match else stem
+            variant = re.sub(r"[^a-z]", "", match.group(2).casefold()) if match else "regular"
+            weight = 700 if "bold" in variant else 400
+            style = "italic" if "italic" in variant or "oblique" in variant else "normal"
+        normalized = re.sub(r"[^a-z0-9]", "", family.casefold())
+        if normalized == "comicsansms":
+            normalized = "comicsans"
+        key = ("builtin", normalized) if normalized in builtins else ("custom", family.casefold())
+        groups.setdefault(key, []).append((filename, weight, style, family))
+    for (kind, key), variants in groups.items():
+        variants.sort(key=lambda item: (item[1] != 400 or item[2] != "normal", item[0].casefold()))
+        font = builtins[key] if kind == "builtin" else None
+        if font is None:
+            filename, _, _, family = variants[0]
+            font_id = "custom-" + hashlib.sha256(filename.encode("utf-8")).hexdigest()
+            label = filename if variants[0][1:3] == (400, "normal") else family
+            font = {"id": font_id, "label": label, "local": None, "variants": [], "aliases": []}
+            fonts.append(font)
+        used = set()
+        for filename, weight, style, _ in variants:
+            if (weight, style) not in used:
+                font["variants"].append({"url_filename": quote(filename, safe=""),
+                                         "weight": weight, "style": style})
+                used.add((weight, style))
+            alias = "custom-" + hashlib.sha256(filename.encode("utf-8")).hexdigest()
+            if alias != font["id"]:
+                font["aliases"].append({"id": alias, "url_filename": quote(filename, safe="")})
+    return fonts
+
+
 FORMAT_TAGS = {"b": "strong", "i": "em", "u": "u", "s": "s"}
-FORMAT_TOKEN_RE = re.compile(r"\[(/?)(b|i|u|s)\]", re.IGNORECASE)
+FORMAT_TOKEN_RE = re.compile(
+    r"\[(?:font=(?P<font>[a-z0-9_-]{1,80})|size=(?P<size>[89]|[1-6][0-9]|7[0-2])"
+    r"|/(?P<closing>font|size)|(?P<slash>/?)(?P<tag>b|i|u|s))\]", re.IGNORECASE)
 
 
 def formatted_inline(text):
-    stack = [(None, [])]
+    stack = [(None, [], "")]
     position = 0
     for token in FORMAT_TOKEN_RE.finditer(text):
         stack[-1][1].append(escape(text[position:token.start()]))
-        closing, name = token.group(1), token.group(2).lower()
+        font_id, size, closing, slash, tag = token.groups()
+        name = "font" if font_id else "size" if size else (closing or tag).lower()
+        closing = closing or slash
         if not closing:
-            stack.append((name, []))
+            stack.append((name, [], token.group()))
         elif len(stack) > 1 and stack[-1][0] == name:
-            _, parts = stack.pop()
-            tag = FORMAT_TAGS[name]
-            stack[-1][1].append(Markup("<{0}>").format(tag) + Markup("").join(parts)
-                                + Markup("</{0}>").format(tag))
+            _, parts, opening = stack.pop()
+            if name == "font":
+                font_id = FORMAT_TOKEN_RE.fullmatch(opening).group("font").lower()
+                start = Markup('<span class="post-font-{0}">').format(font_id)
+                end = Markup("</span>")
+            elif name == "size":
+                size = FORMAT_TOKEN_RE.fullmatch(opening).group("size")
+                start = Markup('<span style="font-size: {0}px">').format(size)
+                end = Markup("</span>")
+            else:
+                tag = FORMAT_TAGS[name]
+                start = Markup("<{0}>").format(tag)
+                end = Markup("</{0}>").format(tag)
+            stack[-1][1].append(start + Markup("").join(parts) + end)
         else:
             stack[-1][1].append(escape(token.group()))
         position = token.end()
     stack[-1][1].append(escape(text[position:]))
     while len(stack) > 1:
-        name, parts = stack.pop()
-        stack[-1][1].append(escape(f"[{name}]") + Markup("").join(parts))
+        _, parts, opening = stack.pop()
+        stack[-1][1].append(escape(opening) + Markup("").join(parts))
     return Markup("").join(stack[0][1])
 
 
@@ -1133,6 +1364,12 @@ def formatted_paragraphs(text):
     return Markup("").join(
         Markup("<p>") + formatted_inline(part.strip()).replace("\n", Markup("<br>")) + Markup("</p>")
         for part in parts if part.strip())
+
+
+@app.template_filter("formatted_editor")
+def formatted_editor(text):
+    parts = re.split(r"(\n[ \t]*\n)", text.replace("\r\n", "\n"))
+    return Markup("").join(formatted_inline(part) for part in parts)
 
 
 GUEST_ENDPOINTS = {None, "static", "home", "login", "logout", "signup",
@@ -1426,28 +1663,35 @@ def explore():
 @login_required
 def scores():
     game = request.args.get("game", "bokword")
-    score_column = {
-        "bokword": "bokword_victories",
-        "boknections": "boknections_victories",
-        "bokopsaraki": "bokopsaraki_victories",
-    }.get(game)
-    if score_column is None:
+    columns = {
+        "bokword": ("Bokword", "bokword_victories"),
+        "boknections": ("Boknections", "boknections_victories"),
+        "bokopsaraki": ("Hidden Bok", "bokopsaraki_victories"),
+    }
+    if game not in columns:
         game = "bokword"
-        score_column = "bokword_victories"
-    score_users = db().execute(
-        f"""SELECT id, username, {score_column} AS victories,
-                   EXISTS(
-                     SELECT 1 FROM crossword_completions c
-                     JOIN crossword_state s ON s.id = 1
-                     WHERE c.user_id = users.id AND c.puzzle_version = s.version
-                   ) AS crossword_star
-            FROM users
-            WHERE is_admin = 0 AND username <> ? COLLATE NOCASE AND {score_column} > 0
-            ORDER BY victories DESC, username COLLATE NOCASE""",
-        (COWARD_USERNAME,)).fetchall()
-    return render_template("scores.html", game=game, score_users=score_users,
-                           boknections_enabled=boknections_enabled(),
-                           bokopsaraki_enabled=get_setting("bokopsaraki_enabled") == "1")
+    boknections_on = boknections_enabled()
+    bokopsaraki_on = get_setting("bokopsaraki_enabled") == "1"
+    enabled = {"bokword": True, "boknections": boknections_on, "bokopsaraki": bokopsaraki_on}
+    boards = []
+    for key, (label, score_column) in columns.items():
+        if not enabled[key] and key != game:
+            continue
+        users = db().execute(
+            f"""SELECT id, username, {score_column} AS victories,
+                       EXISTS(
+                         SELECT 1 FROM crossword_completions c
+                         JOIN crossword_state s ON s.id = 1
+                         WHERE c.user_id = users.id AND c.puzzle_version = s.version
+                       ) AS crossword_star
+                FROM users
+                WHERE is_admin = 0 AND username <> ? COLLATE NOCASE AND {score_column} > 0
+                ORDER BY victories DESC, username COLLATE NOCASE
+                LIMIT 100""",
+            (COWARD_USERNAME,)).fetchall()
+        boards.append({"key": key, "label": label, "users": users})
+    return render_template("scores.html", game=game, boards=boards,
+                           boknections_enabled=boknections_on, bokopsaraki_enabled=bokopsaraki_on)
 
 
 @app.get("/post/<int:post_id>")
@@ -2148,14 +2392,18 @@ def signup_create():
 
 def crossword_admin_context():
     crossword = get_crossword()
+    boknections = get_boknections()
     rows, clues = [], {}
     if crossword:
         rows = [crossword["solution"][r * 15:(r + 1) * 15] for r in range(15)]
         clues = crossword["clues"]
     return {"boknections_on": boknections_enabled(),
-            "boknections_puzzle": get_boknections(),
+            "boknections_puzzle": boknections,
+            "boknections_post_label": post_picker_label(boknections["post_id"]) if boknections else "",
             "crossword": crossword, "crossword_rows": rows,
-            "crossword_clues": clues}
+            "crossword_clues": clues,
+            "crossword_alternate_clues": crossword["alternate_clues"] if crossword else {},
+            "crossword_post_label": post_picker_label(crossword["post_id"]) if crossword else ""}
 
 
 @app.get("/guest")
@@ -2432,27 +2680,47 @@ def play_bokopsaraki():
 @game_author_required("boknections")
 def admin_save_boknections():
     puzzle, error = validate_boknections_form(request.form)
+    post_id, post_error = parse_post_id(request.form.get("post_id"))
+    error = error or post_error
     if error:
         flash(error, "error")
         return games_redirect("#boknections")
-    serialized = json.dumps(puzzle, ensure_ascii=False, sort_keys=True)
+    action = request.form.get("action", "save")
+    if action not in ("save", "publish"):
+        abort(400)
     db().execute("BEGIN IMMEDIATE")
     state = db().execute(
-        "SELECT puzzle, version, archive_id FROM boknections_state WHERE id = 1").fetchone()
+        "SELECT puzzle, post_id, version, archive_id FROM boknections_state WHERE id = 1").fetchone()
+    if state is not None and action == "save":
+        old_puzzle = json.loads(state["puzzle"])
+        if "hint" in old_puzzle:
+            puzzle["hint"] = old_puzzle["hint"]
+    serialized = json.dumps(puzzle, ensure_ascii=False, sort_keys=True)
     if state is None:
         db().execute(
-            "INSERT INTO boknections_state (id, puzzle, version) VALUES (1, ?, 1)",
-            (serialized,))
+            "INSERT INTO boknections_state (id, puzzle, post_id, version) VALUES (1, ?, ?, 1)",
+            (serialized, post_id))
         flash("Boknections puzzle saved.", "ok")
         notify_everyone("A new Boknections puzzle is available.", url_for("games") + "#boknections")
-    elif json.loads(state["puzzle"]) != puzzle:
+    elif action == "publish":
         archive_current_boknections(state)
         db().execute(
-            "UPDATE boknections_state SET puzzle = ?, version = version + 1, archive_id = NULL, "
-            "updated_at = datetime('now') WHERE id = 1", (serialized,))
+            "UPDATE boknections_state SET puzzle = ?, post_id = ?, version = version + 1, archive_id = NULL, "
+            "updated_at = datetime('now') WHERE id = 1", (serialized, post_id))
         db().execute("DELETE FROM boknections_progress")
-        flash("Boknections puzzle updated; attempts and flowers were reset.", "ok")
+        flash("New Boknections published; attempts and flowers were reset.", "ok")
         notify_everyone("A new Boknections puzzle is available.", url_for("games") + "#boknections")
+    elif old_puzzle != puzzle or state["post_id"] != post_id:
+        remap_boknections_progress(old_puzzle, puzzle, version=state["version"])
+        db().execute("UPDATE boknections_state SET puzzle = ?, post_id = ?, updated_at = datetime('now') WHERE id = 1",
+                     (serialized, post_id))
+        if state["archive_id"] is not None:
+            archived = db().execute("SELECT puzzle FROM boknections_archive WHERE id = ?",
+                                    (state["archive_id"],)).fetchone()
+            remap_boknections_progress(json.loads(archived["puzzle"]), puzzle, entry_id=state["archive_id"])
+            db().execute("UPDATE boknections_archive SET puzzle = ?, post_id = ? WHERE id = ?",
+                         (serialized, post_id, state["archive_id"]))
+        flash("Boknections updated; attempts and flowers were kept.", "ok")
     else:
         flash("No Boknections changes to save.", "info")
     db().commit()
@@ -2464,26 +2732,35 @@ def admin_save_boknections():
 def admin_save_crossword():
     raw_grid = request.form.get("grid", "")
     raw_clues = request.form.get("clues", "")
-    if len(raw_grid) > 1000 or len(raw_clues) > 60000:
+    raw_alternate = request.form.get("alternate_clues", "{}")
+    if len(raw_grid) > 1000 or len(raw_clues) > 60000 or len(raw_alternate) > 60000:
         flash("The crossword grid or clues are too large.", "error")
         return games_redirect("#crossword")
     solution, clues, error = validate_crossword(raw_grid, raw_clues)
     if error:
         flash(error, "error")
         return games_redirect("#crossword")
+    alternate, error = validate_alternate_clues(raw_alternate, clues)
+    post_id, post_error = parse_post_id(request.form.get("post_id"))
+    error = error or post_error
+    if error:
+        flash(error, "error")
+        return games_redirect("#crossword")
 
     serialized_clues = json.dumps(clues, ensure_ascii=False, sort_keys=True)
+    serialized_alternate = json.dumps(alternate, ensure_ascii=False, sort_keys=True)
     db().execute("BEGIN IMMEDIATE")
     state = db().execute(
-        "SELECT solution, clues, version FROM crossword_state WHERE id = 1"
+        "SELECT solution, clues, alternate_clues, post_id, version FROM crossword_state WHERE id = 1"
     ).fetchone()
     if state is None:
         db().execute(
-            "INSERT INTO crossword_state (id, solution, clues, version) "
-            "VALUES (1, ?, ?, 1)", (solution, serialized_clues))
+            "INSERT INTO crossword_state (id, solution, clues, alternate_clues, post_id, version) "
+            "VALUES (1, ?, ?, ?, ?, 1)", (solution, serialized_clues, serialized_alternate, post_id))
         flash("Weekly Bokword puzzle published.", "ok")
         notify_everyone("A new Bokword puzzle is available.", url_for("games") + "#bokword")
-    elif state["solution"] != solution or state["clues"] != serialized_clues:
+    elif (state["solution"] != solution or state["clues"] != serialized_clues
+          or state["alternate_clues"] != serialized_alternate or state["post_id"] != post_id):
         for completion in db().execute(
                 "SELECT user_id, guess FROM crossword_completions WHERE puzzle_version = ?",
                 (state["version"],)).fetchall():
@@ -2497,9 +2774,9 @@ def admin_save_crossword():
                     "UPDATE crossword_completions SET guess = ? WHERE user_id = ? AND puzzle_version = ?",
                     (saved_guess, completion["user_id"], state["version"]))
         db().execute(
-            "UPDATE crossword_state SET solution = ?, clues = ?, "
+            "UPDATE crossword_state SET solution = ?, clues = ?, alternate_clues = ?, post_id = ?, "
             "updated_at = datetime('now') WHERE id = 1",
-            (solution, serialized_clues))
+            (solution, serialized_clues, serialized_alternate, post_id))
         flash("Weekly Bokword puzzle updated; saved answers and stars were kept.", "ok")
         if state["solution"] != solution:
             notify_everyone("A new Bokword puzzle is available.", url_for("games") + "#bokword")
@@ -2522,7 +2799,7 @@ def admin_reset_crossword():
             "VALUES (1, ?, '{}', 1)", ("#" * 225,))
     else:
         db().execute(
-            "UPDATE crossword_state SET solution = ?, clues = '{}', version = version + 1, "
+            "UPDATE crossword_state SET solution = ?, clues = '{}', alternate_clues = '{}', post_id = NULL, version = version + 1, "
             "updated_at = datetime('now') WHERE id = 1", ("#" * 225,))
     db().execute("DELETE FROM crossword_completions")
     db().execute("DELETE FROM crossword_progress")
@@ -2544,8 +2821,8 @@ def admin_archive_current_crossword():
         return redirect(url_for("admin") + "#crossword")
     serialized = json.dumps(crossword["clues"], ensure_ascii=False, sort_keys=True)
     existing = db().execute(
-        "SELECT id FROM bokword_archive WHERE solution = ? AND clues = ? ORDER BY id LIMIT 1",
-        (crossword["solution"], serialized)).fetchone()
+        "SELECT id FROM bokword_archive WHERE solution = ? AND clues = ? AND alternate_clues = ? ORDER BY id LIMIT 1",
+        (crossword["solution"], serialized, json.dumps(crossword["alternate_clues"], ensure_ascii=False, sort_keys=True))).fetchone()
     victors = [row["username"] for row in db().execute(
         "SELECT u.username FROM crossword_completions c "
         "JOIN users u ON u.id = c.user_id WHERE c.puzzle_version = ? "
@@ -2553,8 +2830,11 @@ def admin_archive_current_crossword():
     if existing:
         entry_id = existing["id"]
         merge_archive_victors("bokword_archive", entry_id, victors)
+        db().execute("UPDATE bokword_archive SET post_id = ? WHERE id = ?", (crossword["post_id"], entry_id))
     else:
-        entry_id = add_archive_entry(crossword["solution"], crossword["clues"], victors)
+        entry_id = add_archive_entry(crossword["solution"], crossword["clues"], victors,
+                                     post_id=crossword["post_id"],
+                                     alternate_clues=crossword["alternate_clues"])
     copy_bokword_progress(crossword, entry_id)
     db().commit()
     if existing:
@@ -2570,7 +2850,7 @@ def admin_archive_current_crossword():
 def admin_archive_current_boknections():
     db().execute("BEGIN IMMEDIATE")
     state = db().execute(
-        "SELECT puzzle, version, archive_id FROM boknections_state WHERE id = 1").fetchone()
+        "SELECT puzzle, post_id, version, archive_id FROM boknections_state WHERE id = 1").fetchone()
     if state is None:
         db().rollback()
         flash("There is no published Boknections to archive.", "error")
@@ -2802,8 +3082,8 @@ def save_boknections_progress():
 @app.get("/admin/search/posts")
 @login_required
 def search_admin_posts():
-    if not g.can_bokword:
-        abort(403, "Only the site admin or the Bokword guest author can do that.")
+    if not (g.can_bokword or g.can_boknections):
+        abort(403, "Only the site admin or a game guest author can do that.")
     query = request.args.get("q", "").strip()[:100]
     if len(query) < 2:
         return jsonify(results=[])
@@ -2956,27 +3236,64 @@ def valid_date(value):
     return value
 
 
-def add_archive_entry(solution, clues, victors, post_id=None, cleared_at=None):
+def add_archive_entry(solution, clues, victors, post_id=None, cleared_at=None, alternate_clues=None):
     top = db().execute("SELECT MIN(position) FROM bokword_archive").fetchone()[0]
     position = 0 if top is None else top - 1
     cursor = db().execute(
         "INSERT INTO bokword_archive "
-        "(solution, clues, victors, post_id, cleared_at, position) "
-        "VALUES (?, ?, ?, ?, COALESCE(?, datetime('now')), ?)",
+        "(solution, clues, alternate_clues, victors, post_id, cleared_at, position) "
+        "VALUES (?, ?, ?, ?, ?, COALESCE(?, datetime('now')), ?)",
         (solution, json.dumps(clues, ensure_ascii=False, sort_keys=True),
+         json.dumps(alternate_clues or {}, ensure_ascii=False, sort_keys=True),
          json.dumps(victors, ensure_ascii=False), post_id, cleared_at, position))
     return cursor.lastrowid
 
 
-def add_boknections_archive_entry(puzzle, victors, cleared_at=None):
+def add_boknections_archive_entry(puzzle, victors, cleared_at=None, post_id=None):
     top = db().execute("SELECT MIN(position) FROM boknections_archive").fetchone()[0]
     position = 0 if top is None else top - 1
     cursor = db().execute(
         "INSERT INTO boknections_archive "
-        "(puzzle, victors, cleared_at, position) VALUES (?, ?, COALESCE(?, datetime('now')), ?)",
+        "(puzzle, victors, cleared_at, position, post_id) VALUES (?, ?, COALESCE(?, datetime('now')), ?, ?)",
         (json.dumps(puzzle, ensure_ascii=False, sort_keys=True),
-         json.dumps(victors, ensure_ascii=False), cleared_at, position))
+         json.dumps(victors, ensure_ascii=False), cleared_at, position, post_id))
     return cursor.lastrowid
+
+
+def remap_boknections_progress(old_puzzle, new_puzzle, *, version=None, entry_id=None):
+    old_words = [word for category in old_puzzle["categories"] for word in category["words"]] + [old_puzzle["wild"]]
+    new_words = [word for category in new_puzzle["categories"] for word in category["words"]] + [new_puzzle["wild"]]
+    replacements = dict(zip(old_words, new_words))
+    if old_words == new_words:
+        return
+
+    def remap(placement):
+        if placement is None:
+            return None
+        return {
+            "groups": [[replacements.get(word, word) for word in group] for group in placement["groups"]],
+            "wild": replacements.get(placement["wild"], placement["wild"]),
+        }
+
+    if version is not None:
+        rows = db().execute(
+            "SELECT user_id, placement FROM boknections_progress WHERE puzzle_version = ? AND placement IS NOT NULL",
+            (version,)).fetchall()
+        for row in rows:
+            placement = remap(json.loads(row["placement"]))
+            db().execute("UPDATE boknections_progress SET placement = ? WHERE user_id = ? AND puzzle_version = ?",
+                         (json.dumps(placement, ensure_ascii=False), row["user_id"], version))
+    else:
+        rows = db().execute(
+            "SELECT user_id, state FROM archive_progress WHERE game = 'boknections' AND entry_id = ?",
+            (entry_id,)).fetchall()
+        for row in rows:
+            state = json.loads(row["state"])
+            if state.get("placement") is not None:
+                state["placement"] = remap(state["placement"])
+                db().execute(
+                    "UPDATE archive_progress SET state = ? WHERE user_id = ? AND game = 'boknections' AND entry_id = ?",
+                    (json.dumps(state, ensure_ascii=False), row["user_id"], entry_id))
 
 
 def validate_hidden_bok_form(form):
@@ -3060,11 +3377,12 @@ def archive_current_boknections(state):
         "SELECT u.username FROM boknections_progress p JOIN users u ON u.id = p.user_id "
         "WHERE p.puzzle_version = ? AND p.solved = 1 ORDER BY u.username", (state["version"],))]
     if state["archive_id"] is None:
-        entry_id = add_boknections_archive_entry(json.loads(state["puzzle"]), victors)
+        entry_id = add_boknections_archive_entry(json.loads(state["puzzle"]), victors, post_id=state["post_id"])
         db().execute("UPDATE boknections_state SET archive_id = ? WHERE id = 1", (entry_id,))
     else:
         entry_id = state["archive_id"]
         merge_archive_victors("boknections_archive", entry_id, victors)
+        db().execute("UPDATE boknections_archive SET post_id = ? WHERE id = ?", (state["post_id"], entry_id))
     copy_boknections_progress(state["version"], entry_id)
 
 
@@ -3102,6 +3420,15 @@ def parse_post_id(text):
     return None, "That post does not exist."
 
 
+def post_picker_label(post_id):
+    if post_id is None:
+        return ""
+    row = db().execute(
+        "SELECT p.title, u.username FROM posts p JOIN users u ON u.id = p.user_id WHERE p.id = ?",
+        (post_id,)).fetchone()
+    return f'{row["title"]} (by {row["username"]})' if row else ""
+
+
 def archive_rows(order):
     return db().execute(
         "SELECT a.id, a.victors, a.cleared_at, a.post_id, a.position, "
@@ -3113,7 +3440,7 @@ def archive_rows(order):
 
 def get_archive_entry(entry_id):
     row = db().execute(
-        "SELECT id, solution, clues, victors, post_id, cleared_at "
+        "SELECT id, solution, clues, alternate_clues, victors, post_id, cleared_at "
         "FROM bokword_archive WHERE id = ?", (entry_id,)).fetchone()
     if row is None:
         abort(404)
@@ -3160,7 +3487,8 @@ def bokword_archive():
 @app.get("/bokword-archive/<int:entry_id>")
 def bokword_archive_entry(entry_id):
     row = get_archive_entry(entry_id)
-    crossword = {"solution": row["solution"], "clues": json.loads(row["clues"])}
+    crossword = {"solution": row["solution"], "clues": json.loads(row["clues"]),
+                 "alternate_clues": json.loads(row["alternate_clues"]), "post_id": row["post_id"]}
     entries, connected_cells = crossword_view(crossword)
     post = None
     if row["post_id"]:
@@ -3215,7 +3543,7 @@ def boknections_archive():
 @app.get("/boknections-archive/<int:entry_id>")
 def boknections_archive_entry(entry_id):
     row = db().execute(
-        "SELECT id, puzzle, victors, cleared_at FROM boknections_archive WHERE id = ?",
+        "SELECT id, puzzle, victors, post_id, cleared_at FROM boknections_archive WHERE id = ?",
         (entry_id,)).fetchone()
     if row is None:
         abort(404)
@@ -3228,11 +3556,13 @@ def boknections_archive_entry(entry_id):
     state, won = load_archive_progress("boknections", entry_id)
     puzzle = json.loads(row["puzzle"])
     puzzle["version"] = entry_id
+    puzzle["post_id"] = row["post_id"]
     progress = {"attempts_used": state.get("attempts_used", 0),
                 "locked": state.get("locked", []), "wild_found": state.get("wild_found", False),
                 "solved": state.get("solved", False)}
     return render_template("archive_boknections_entry.html", entry=row,
                            boknections=boknections_board(puzzle, progress),
+                           post_label=post_picker_label(row["post_id"]),
                            placement=state.get("placement"), archive_won=won, victors=victors,
                            existing_users=existing)
 
@@ -3296,12 +3626,15 @@ def admin_archive():
                 "post_id": r["post_id"], "post_title": r["post_title"],
                 "post_author": r["post_author"]} for r in rows]
     boknections_rows = db().execute(
-        "SELECT id, puzzle, victors, cleared_at, position FROM boknections_archive "
-        "ORDER BY position, id").fetchall()
+        "SELECT a.id, a.puzzle, a.victors, a.cleared_at, a.position, a.post_id, "
+        "p.title AS post_title, u.username AS post_author FROM boknections_archive a "
+        "LEFT JOIN posts p ON p.id = a.post_id LEFT JOIN users u ON u.id = p.user_id "
+        "ORDER BY a.position, a.id").fetchall()
     boknections_entries = [{
         "id": row["id"], "puzzle": json.loads(row["puzzle"]),
         "victors": "\n".join(json.loads(row["victors"])),
         "cleared_at": row["cleared_at"], "position": row["position"],
+        "post_id": row["post_id"], "post_title": row["post_title"], "post_author": row["post_author"],
     } for row in boknections_rows]
     hidden_bok_entries = db().execute(
         "SELECT id, answer, cleared_at FROM hidden_bok_archive "
@@ -3316,10 +3649,14 @@ def admin_archive():
 def admin_archive_add():
     raw_grid = request.form.get("grid", "")
     raw_clues = request.form.get("clues", "")
-    if len(raw_grid) > 1000 or len(raw_clues) > 60000:
+    raw_alternate = request.form.get("alternate_clues", "{}")
+    if len(raw_grid) > 1000 or len(raw_clues) > 60000 or len(raw_alternate) > 60000:
         flash("The crossword grid or clues are too large.", "error")
         return redirect(url_for("admin_archive"))
     solution, clues, error = validate_crossword(raw_grid, raw_clues)
+    alternate = None
+    if not error:
+        alternate, error = validate_alternate_clues(raw_alternate, clues)
     post_id, post_error = parse_post_id(request.form.get("post_id"))
     cleared = valid_date(request.form.get("cleared_date", ""))
     error = error or post_error
@@ -3329,7 +3666,7 @@ def admin_archive_add():
         flash(error, "error")
         return redirect(url_for("admin_archive"))
     add_archive_entry(solution, clues, parse_victors(request.form.get("victors")),
-                      post_id, f"{cleared} 12:00:00" if cleared else None)
+                      post_id, f"{cleared} 12:00:00" if cleared else None, alternate)
     db().commit()
     flash("Bokword added to the archive.", "ok")
     return redirect(url_for("admin_archive"))
@@ -3394,6 +3731,8 @@ def admin_archive_move(entry_id):
 @admin_required
 def admin_boknections_archive_add():
     puzzle, error = validate_boknections_form(request.form)
+    post_id, post_error = parse_post_id(request.form.get("post_id"))
+    error = error or post_error
     cleared = valid_date(request.form.get("cleared_date", ""))
     if not error and request.form.get("cleared_date") and not cleared:
         error = "Enter a valid cleared date."
@@ -3402,7 +3741,7 @@ def admin_boknections_archive_add():
         return redirect(url_for("admin_archive", add="boknections", _anchor="add-boknections"))
     add_boknections_archive_entry(
         puzzle, parse_victors(request.form.get("victors")),
-        f"{cleared} 12:00:00" if cleared else None)
+        f"{cleared} 12:00:00" if cleared else None, post_id)
     db().commit()
     flash("Boknections added to the archive.", "ok")
     return redirect(url_for("admin_archive", add="boknections", _anchor="add-boknections"))
@@ -3441,31 +3780,37 @@ def admin_hidden_bok_archive_delete(entry_id):
 @app.post("/admin/archive/boknections/<int:entry_id>/update")
 @admin_required
 def admin_boknections_archive_update(entry_id):
+    db().execute("BEGIN IMMEDIATE")
     row = db().execute(
         "SELECT cleared_at, puzzle FROM boknections_archive WHERE id = ?", (entry_id,)
     ).fetchone()
     if row is None:
         abort(404)
     puzzle, error = validate_boknections_form(request.form)
+    post_id, post_error = parse_post_id(request.form.get("post_id"))
+    error = error or post_error
     cleared = valid_date(request.form.get("cleared_date", ""))
     if not error and not cleared:
         error = "Enter a valid cleared date."
     if error:
+        db().rollback()
         flash(error, "error")
         return redirect(url_for("admin_archive"))
     cleared_at = row["cleared_at"]
     if cleared != cleared_at[:10]:
         cleared_at = f"{cleared} 12:00:00"
-    if json.loads(row["puzzle"]) != puzzle:
-        db().execute("UPDATE archive_progress SET state = '{}' WHERE game = 'boknections' AND entry_id = ?",
-                     (entry_id,))
+    old_puzzle = json.loads(row["puzzle"])
+    if "hint" in old_puzzle:
+        puzzle["hint"] = old_puzzle["hint"]
+    if old_puzzle != puzzle:
+        remap_boknections_progress(old_puzzle, puzzle, entry_id=entry_id)
         db().execute("UPDATE boknections_state SET archive_id = NULL WHERE archive_id = ?", (entry_id,))
     db().execute(
-        "UPDATE boknections_archive SET puzzle = ?, victors = ?, cleared_at = ? "
+        "UPDATE boknections_archive SET puzzle = ?, victors = ?, cleared_at = ?, post_id = ? "
         "WHERE id = ?",
         (json.dumps(puzzle, ensure_ascii=False, sort_keys=True),
          json.dumps(parse_victors(request.form.get("victors")),
-                    ensure_ascii=False), cleared_at, entry_id))
+                    ensure_ascii=False), cleared_at, post_id, entry_id))
     db().commit()
     flash("Boknections archive entry saved.", "ok")
     return redirect(url_for("admin_archive") + f"#boknections-entry-{entry_id}")

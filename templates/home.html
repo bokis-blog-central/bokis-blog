@@ -1,6 +1,9 @@
 {% extends "base.html" %}
 {% from "_macros.html" import like_button with context %}
 {% from "_macros.html" import user_name %}
+{% block extra_head %}
+  {% include "_post_fonts.html" %}
+{% endblock %}
 {% block content %}
 
 <!-- Featured post of the week (chosen by Boki) -->
@@ -9,7 +12,7 @@
     {% if featured %}
       <p class="section-note">Featured this week</p>
       <h1 id="featured-title"><a href="{{ url_for('post', post_id=featured.id) }}">{{ featured.title }}</a></h1>
-      <p class="lede">{{ featured.body|excerpt(260) }}</p>
+      <p class="lede">{{ featured.body|home_excerpt(260) }}</p>
       <ul class="meta">
         <li>by <a href="{{ url_for('profile', username=featured.username) }}">{{ user_name(featured.username, featured.crossword_star) }}</a></li>
         <li><time datetime="{{ featured.created_at|iso }}">{{ featured.created_at|date }}</time></li>
@@ -35,7 +38,7 @@
     {% if longest_post %}
       <article class="admin-latest-post">
         <h3><a href="{{ url_for('post', post_id=longest_post.id) }}">{{ longest_post.title }}</a></h3>
-        <p>{{ longest_post.body|excerpt(320) }}</p>
+        <p>{{ longest_post.body|home_excerpt(320) }}</p>
         <ul class="meta">
           <li>by <a href="{{ url_for('profile', username=longest_post.username) }}">{{ user_name(longest_post.username, longest_post.crossword_star) }}</a></li>
           <li>{{ longest_post.body|wordcount }} {{ 'word' if (longest_post.body|wordcount) == 1 else 'words' }}</li>
@@ -84,7 +87,7 @@
       <h2 class="section-title" id="admin-post-title">Latest post from Boki</h2>
       <article class="admin-latest-post">
         <h3><a href="{{ url_for('post', post_id=latest_admin_post.id) }}">{{ latest_admin_post.title }}</a></h3>
-        <p>{{ latest_admin_post.body|excerpt(320) }}</p>
+        <p>{{ latest_admin_post.body|home_excerpt(320) }}</p>
         <ul class="meta">
           <li>by <a href="{{ url_for('profile', username=latest_admin_post.username) }}">{{ user_name(latest_admin_post.username, latest_admin_post.crossword_star) }}</a></li>
           <li><time datetime="{{ latest_admin_post.created_at|iso }}">{{ latest_admin_post.created_at|date }}</time></li>

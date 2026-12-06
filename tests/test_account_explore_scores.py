@@ -71,21 +71,48 @@ class AccountExploreScoresTests(unittest.TestCase):
     def post(self, client, path, **data):
         return client.post(path, data={"csrf_token": "test-csrf", **data})
 
-    def test_scores_only_include_winners_for_selected_game(self):
+    def test_scores_show_each_enabled_leaderboard_and_keep_rankings_separate(self):
         self.add_user("Zero")
         self.add_user("WordWinner", word=2)
         self.add_user("ConnectionWinner", connections=1)
         self.add_user("HiddenAdmin", admin=1, word=9, connections=9)
-        word = self.client.get("/scores?game=bokword").get_data(as_text=True)
-        self.assertIn("WordWinner", word)
-        self.assertNotIn("ConnectionWinner", word)
-        self.assertNotIn("Zero", word)
-        self.assertNotIn("HiddenAdmin", word)
-        connections = self.client.get("/scores?game=boknections").get_data(as_text=True)
-        self.assertIn("ConnectionWinner", connections)
-        self.assertNotIn("WordWinner", connections)
-        self.assertNotIn("Zero", connections)
-        self.assertNotIn("HiddenAdmin", connections)
+        self.post(self.client, "/admin/boknections/toggle", enabled="1")
+        page = self.client.get("/scores?game=boknections").get_data(as_text=True)
+        word = re.search(r'<section class="score-board" aria-labelledby="score-bokword">(.*?)</section>', page, re.S)
+        connections = re.search(
+            r'<section class="score-board is-selected" aria-labelledby="score-boknections">(.*?)</section>',
+            page, re.S)
+        self.assertIsNotNone(word)
+        self.assertIsNotNone(connections)
+        self.assertIn("WordWinner", word.group(1))
+        self.assertIn("2 wins", word.group(1))
+        self.assertNotIn("ConnectionWinner", word.group(1))
+        self.assertIn("ConnectionWinner", connections.group(1))
+        self.assertIn("1 win", connections.group(1))
+        self.assertNotIn("WordWinner", connections.group(1))
+        self.assertNotIn("Zero", page)
+        self.assertNotIn("HiddenAdmin", page)
+        self.assertNotIn('id="score-bokopsaraki"', page)
+
+    def test_leaderboards_stop_at_rank_100_with_ties(self):
+        with closing(sqlite3.connect(self.blog.DB_PATH)) as conn:
+            with conn:
+                conn.executemany(
+                    "INSERT INTO users (username, password_hash, bokword_victories, "
+                    "boknections_victories, bokopsaraki_victories) VALUES (?, ?, 1, 1, 1)",
+                    [(f"Player{i:03}", self.password_hash) for i in range(102)])
+        self.post(self.client, "/admin/boknections/toggle", enabled="1")
+        self.post(self.client, "/admin/bokopsaraki/toggle", enabled="1")
+        page = self.client.get("/scores").get_data(as_text=True)
+        for game in ("bokword", "boknections", "bokopsaraki"):
+            board = re.search(rf'<section class="score-board[^"]*" aria-labelledby="score-{game}">(.*?)</section>',
+                              page, re.S)
+            self.assertIsNotNone(board)
+            self.assertEqual(board.group(1).count("<li>"), 100)
+            self.assertIn("Player099", board.group(1))
+            self.assertNotIn("Player100", board.group(1))
+            self.assertIn('<strong class="score-rank">100</strong>', board.group(1))
+            self.assertIn("1 win", board.group(1))
 
     def test_score_tabs_follow_game_toggles_without_changing_scores(self):
         self.add_user("Winner", connections=2)
@@ -117,6 +144,248 @@ class AccountExploreScoresTests(unittest.TestCase):
             page = self.client.get(path).get_data(as_text=True)
             self.assertLess(page.index('aria-label="Games"'), page.index(f'<h1 class="page-title">{heading}</h1>'))
 
+    def test_header_logout_is_separate_from_navigation_for_logged_in_users(self):
+        guest_id = self.add_user("GameGuest")
+        self.execute("INSERT INTO settings (key, value) VALUES ('guest_author_bokword', ?)",
+                     (str(guest_id),))
+        client = self.blog.app.test_client()
+        self.login(client, guest_id)
+        header = client.get("/").get_data(as_text=True).split("</header>", 1)[0]
+        self.assertEqual(header.count('action="/logout"'), 1)
+        self.assertLess(header.index('action="/logout"'), header.index('<nav class="site-nav"'))
+        self.assertIn('name="csrf_token" value="test-csrf"', header)
+        self.assertIn('href="/guest"', header)
+        self.assertIn('href="/u/GameGuest" title="GameGuest"', header)
+        self.assertNotIn('action="/logout"', self.blog.app.test_client().get("/").get_data(as_text=True))
+        self.assertEqual(self.post(client, "/logout").status_code, 302)
+        self.assertNotIn('action="/logout"', client.get("/").get_data(as_text=True))
+
+    def test_guest_bokword_hint_post_preserves_progress_and_is_archived(self):
+        guest = self.add_user("WordAuthor")
+        self.execute("INSERT INTO settings (key, value) VALUES ('guest_author_bokword', ?)", (str(guest),))
+        self.execute("INSERT INTO posts (user_id, title, body) VALUES (?, 'Word hint', 'Hint text')", (guest,))
+        post_id = self.execute("SELECT id FROM posts WHERE title = 'Word hint'")[0][0]
+        client = self.blog.app.test_client()
+        self.login(client, guest)
+        grid = "\n".join(["AB" + "#" * 13, "#" * 15, "CD" + "#" * 13] + ["#" * 15] * 12)
+        clues = {"A-0-0": "First", "A-2-0": "Second"}
+        form = dict(grid=grid, clues=json.dumps(clues))
+        self.post(client, "/admin/crossword", **form)
+        page = self.client.get("/games").get_data(as_text=True)
+        self.assertNotIn(f'href="/post/{post_id}">Hint</a>', page)
+        self.assertNotIn("Show alternate hints", page)
+        self.post(self.client, "/crossword/progress", version="1", answers='{"0":"A"}')
+        form["post_id"] = str(post_id)
+        form["clues"] = json.dumps({"A-0-0": "Corrected", "A-2-0": "Second"})
+        form["grid"] = grid.replace("AB", "AC")
+        self.post(client, "/admin/crossword", **form)
+        self.assertEqual(self.execute("SELECT version FROM crossword_state"), [(1,)])
+        self.assertEqual(json.loads(self.execute("SELECT answers FROM crossword_progress WHERE user_id = ?",
+                                                 (self.admin_id,))[0][0]), {"0": "A"})
+        self.assertIn("Word hint (by WordAuthor)", client.get("/guest").get_data(as_text=True))
+        self.assertIn(f'href="/post/{post_id}">Hint</a>', self.client.get("/games").get_data(as_text=True))
+        self.post(self.client, "/admin/crossword/archive")
+        page = self.client.get("/bokword-archive/1").get_data(as_text=True)
+        self.assertIn(f'href="/post/{post_id}">Hint</a>', page)
+        self.assertIn("Related post:", page)
+        self.execute("INSERT INTO posts (user_id, title, body) VALUES (?, 'Revised hint', 'Hint')", (guest,))
+        revised_id = self.execute("SELECT id FROM posts WHERE title = 'Revised hint'")[0][0]
+        self.post(client, "/admin/crossword", **{**form, "post_id": str(revised_id)})
+        self.post(self.client, "/admin/crossword/archive")
+        self.assertEqual(self.execute("SELECT post_id FROM bokword_archive"), [(revised_id,)])
+        self.assertEqual(json.loads(self.execute("SELECT state FROM archive_progress WHERE game = 'bokword'")[0][0])
+                         ["answers"], {"0": "A"})
+        form["post_id"] = "999999"
+        self.post(client, "/admin/crossword", **form)
+        self.assertEqual(self.execute("SELECT post_id FROM crossword_state"), [(revised_id,)])
+        self.post(client, "/admin/crossword/reset")
+        self.assertEqual(self.execute("SELECT post_id FROM crossword_state"), [(None,)])
+
+    def test_guest_boknections_hint_post_and_edits_keep_progress(self):
+        guest = self.add_user("ConnectionsAuthor")
+        self.execute("INSERT INTO settings (key, value) VALUES ('guest_author_boknections', ?)", (str(guest),))
+        self.execute("INSERT INTO posts (user_id, title, body) VALUES (?, 'Connections hint', 'Hint')", (guest,))
+        post_id = self.execute("SELECT id FROM posts WHERE title = 'Connections hint'")[0][0]
+        client = self.blog.app.test_client()
+        self.login(client, guest)
+        form = {f"cat{i}_{field}": value for i in range(1, 5)
+                for field, value in [("title", f"Category {i}"),
+                                     *[(f"word{j}", f"word{i}{j}") for j in range(1, 4)]]}
+        form.update(wild="wildcard")
+        self.post(client, "/admin/boknections", **form)
+        self.post(client, "/admin/boknections/toggle", enabled="1")
+        self.assertEqual(client.get("/admin/search/posts?q=Connections").status_code, 200)
+        page = self.client.get("/games").get_data(as_text=True)
+        self.assertNotIn(f'href="/post/{post_id}">Hint</a>', page)
+        placement = {"groups": [["word11", "word12", None]], "wild": "wildcard"}
+        self.execute("INSERT INTO boknections_progress (user_id, puzzle_version, attempts_used, placement) "
+                     "VALUES (?, 1, 3, ?)", (self.admin_id, json.dumps(placement)))
+        self.post(self.client, "/admin/boknections/archive")
+        form["post_id"] = str(post_id)
+        form["cat1_word1"] = "corrected"
+        form["cat1_title"] = "Corrected category"
+        form["wild"] = "new wildcard"
+        self.post(client, "/admin/boknections", **form)
+        self.assertEqual(self.execute("SELECT version FROM boknections_state"), [(1,)])
+        self.assertEqual(self.execute("SELECT attempts_used FROM boknections_progress"), [(3,)])
+        self.assertIn("Connections hint (by ConnectionsAuthor)", client.get("/guest").get_data(as_text=True))
+        self.assertIn(f'href="/post/{post_id}">Hint</a>', self.client.get("/games").get_data(as_text=True))
+        expected = {"groups": [["corrected", "word12", None]], "wild": "new wildcard"}
+        self.assertEqual(json.loads(self.execute("SELECT placement FROM boknections_progress")[0][0]), expected)
+        state = json.loads(self.execute("SELECT state FROM archive_progress WHERE game = 'boknections'")[0][0])
+        self.assertEqual(state["placement"], expected)
+        self.assertEqual(state["attempts_used"], 3)
+        page = self.client.get("/boknections-archive/1").get_data(as_text=True)
+        self.assertIn(f'href="/post/{post_id}">Hint</a>', page)
+        self.assertIn("Related post:", page)
+        self.assertEqual(self.execute("SELECT post_id FROM boknections_archive"), [(post_id,)])
+        self.post(client, "/admin/boknections", **{**form, "post_id": "999999"})
+        self.assertEqual(self.execute("SELECT post_id FROM boknections_state"), [(post_id,)])
+        self.execute("INSERT INTO posts (user_id, title, body) VALUES (?, 'Next hint', 'Hint')", (guest,))
+        next_id = self.execute("SELECT id FROM posts WHERE title = 'Next hint'")[0][0]
+        self.post(client, "/admin/boknections", **{**form, "post_id": str(next_id), "action": "publish"})
+        self.assertEqual(self.execute("SELECT version, post_id FROM boknections_state"), [(2, next_id)])
+        self.assertEqual(self.execute("SELECT post_id FROM boknections_archive"), [(post_id,)])
+        self.assertFalse(self.execute("SELECT * FROM boknections_progress"))
+        self.assertEqual(json.loads(self.execute("SELECT state FROM archive_progress WHERE game = 'boknections'")[0][0])
+                         ["placement"], expected)
+
+    def test_changing_only_live_hint_posts_keeps_puzzle_and_progress(self):
+        self.execute("INSERT INTO posts (user_id, title, body) VALUES (?, 'Hint one', 'One')", (self.admin_id,))
+        self.execute("INSERT INTO posts (user_id, title, body) VALUES (?, 'Hint two', 'Two')", (self.admin_id,))
+        post_ids = [row[0] for row in self.execute("SELECT id FROM posts ORDER BY id")]
+        grid = "\n".join(["AB" + "#" * 13] + ["#" * 15] * 14)
+        crossword = {"grid": grid, "clues": '{"A-0-0":"Clue"}'}
+        boknections = {f"cat{i}_{field}": value for i in range(1, 5)
+                       for field, value in [("title", f"Category {i}"),
+                                            *[(f"word{j}", f"word{i}{j}") for j in range(1, 4)]]}
+        boknections["wild"] = "wildcard"
+        self.post(self.client, "/admin/crossword", **crossword)
+        self.post(self.client, "/admin/boknections", **boknections)
+        self.post(self.client, "/crossword/progress", version="1", answers='{"0":"A"}')
+        placement = {"groups": [["word11", None, None]], "wild": None}
+        self.execute("INSERT INTO boknections_progress (user_id, puzzle_version, attempts_used, locked, placement) "
+                     "VALUES (?, 1, 3, '[1]', ?)", (self.admin_id, json.dumps(placement)))
+        self.post(self.client, "/admin/boknections/archive")
+        original_word = self.execute("SELECT solution, clues, version FROM crossword_state")
+        original_connections = self.execute("SELECT puzzle, version FROM boknections_state")
+        original_progress = self.execute("SELECT answers FROM crossword_progress")
+        original_connections_progress = self.execute(
+            "SELECT attempts_used, locked, placement FROM boknections_progress")
+        archive_progress = self.execute("SELECT state, won FROM archive_progress WHERE game = 'boknections'")
+
+        for selected in (str(post_ids[0]), str(post_ids[1]), ""):
+            self.post(self.client, "/admin/crossword", **{**crossword, "post_id": selected})
+            self.post(self.client, "/admin/boknections", **{**boknections, "post_id": selected})
+            expected = int(selected) if selected else None
+            self.assertEqual(self.execute("SELECT post_id FROM crossword_state"), [(expected,)])
+            self.assertEqual(self.execute("SELECT post_id FROM boknections_state"), [(expected,)])
+            self.assertEqual(self.execute("SELECT post_id FROM boknections_archive"), [(expected,)])
+            self.assertEqual(self.execute("SELECT solution, clues, version FROM crossword_state"), original_word)
+            self.assertEqual(self.execute("SELECT puzzle, version FROM boknections_state"), original_connections)
+            self.assertEqual(self.execute("SELECT answers FROM crossword_progress"), original_progress)
+            self.assertEqual(self.execute("SELECT attempts_used, locked, placement FROM boknections_progress"),
+                             original_connections_progress)
+            self.assertEqual(self.execute("SELECT state, won FROM archive_progress WHERE game = 'boknections'"),
+                             archive_progress)
+
+    def test_game_hint_controls_are_next_to_check_buttons(self):
+        self.execute("INSERT INTO posts (user_id, title, body) VALUES (?, 'Hint post', 'Hint')", (self.admin_id,))
+        post_id = self.execute("SELECT id FROM posts WHERE title = 'Hint post'")[0][0]
+        grid = "\n".join(["AB" + "#" * 13] + ["#" * 15] * 14)
+        self.post(self.client, "/admin/crossword", grid=grid, clues='{"A-0-0":"Clue"}', post_id=str(post_id))
+        connections = {f"cat{i}_{field}": value for i in range(1, 5)
+                       for field, value in [("title", f"Category {i}"),
+                                            *[(f"word{j}", f"word{i}{j}") for j in range(1, 4)]]}
+        self.post(self.client, "/admin/boknections", **{**connections, "wild": "wildcard", "post_id": str(post_id)})
+        self.post(self.client, "/admin/boknections/toggle", enabled="1")
+        self.post(self.client, "/admin/bokopsaraki", answer="Answer", hint="Primary", alternate_hint="Alternate")
+        self.post(self.client, "/admin/bokopsaraki/toggle", enabled="1")
+        self.post(self.client, "/admin/hidden-bok/hint")
+        self.post(self.client, "/admin/crossword/archive")
+        self.post(self.client, "/admin/boknections/archive")
+        page = self.client.get("/games").get_data(as_text=True)
+        hint_link = rf'<a class="button secondary" href="/post/{post_id}">Hint</a>'
+        self.assertRegex(page, rf'Check answers</button>\s*{hint_link}')
+        self.assertRegex(page, rf'data-bokn-check disabled>Check</button>\s*{hint_link}')
+        self.assertRegex(page, r'form="hidden-bok-answer-form" data-hidden-check>Check answer</button>\s*'
+                               r'<form[^>]*data-hidden-hint-form>')
+        self.assertRegex(self.client.get("/bokword-archive/1").get_data(as_text=True),
+                         rf'Check answers</button>\s*{hint_link}')
+        self.assertRegex(self.client.get("/boknections-archive/1").get_data(as_text=True),
+                         rf'data-bokn-check disabled>Check</button>\s*{hint_link}')
+
+        self.execute("INSERT INTO crossword_completions (user_id, puzzle_version) VALUES (?, 1)", (self.admin_id,))
+        self.execute("INSERT INTO boknections_progress (user_id, puzzle_version, solved) VALUES (?, 1, 1)",
+                     (self.admin_id,))
+        self.execute("INSERT INTO hidden_bok_progress (user_id, puzzle_version, solved) VALUES (?, 1, 1)",
+                     (self.admin_id,))
+        solved_page = self.client.get("/games").get_data(as_text=True)
+        self.assertEqual(len(re.findall(hint_link, solved_page)), 2)
+        self.assertIn("data-hidden-hint-form", solved_page)
+        for game in ("bokword", "boknections"):
+            self.execute("INSERT INTO archive_progress (user_id, game, entry_id, state, won) "
+                         "VALUES (?, ?, 1, ?, 1)", (self.admin_id, game, '{"solved": true}'))
+            self.assertRegex(self.client.get(f"/{game}-archive/1").get_data(as_text=True), hint_link)
+
+    def test_manual_boknections_archive_hint_and_corrections_preserve_attempt(self):
+        self.execute("INSERT INTO posts (user_id, title, body) VALUES (?, 'Archive hint', 'Hint')", (self.admin_id,))
+        post_id = self.execute("SELECT id FROM posts WHERE title = 'Archive hint'")[0][0]
+        form = {f"cat{i}_{field}": value for i in range(1, 5)
+                for field, value in [("title", f"Category {i}"),
+                                     *[(f"word{j}", f"word{i}{j}") for j in range(1, 4)]]}
+        form.update(wild="wildcard", post_id=str(post_id))
+        self.post(self.client, "/admin/archive/boknections/add", **form)
+        placement = {"groups": [["word11", None, None]], "wild": "wildcard"}
+        state = {"attempts_used": 4, "locked": [1], "wild_found": False,
+                 "solved": False, "placement": placement}
+        self.execute("INSERT INTO archive_progress (user_id, game, entry_id, state, won) "
+                     "VALUES (?, 'boknections', 1, ?, 1)", (self.admin_id, json.dumps(state)))
+        form.update(cat1_word1="fixed", wild="fixed wild", cleared_date="2024-01-01")
+        self.post(self.client, "/admin/archive/boknections/1/update", **form)
+        saved, won = self.execute("SELECT state, won FROM archive_progress")[0]
+        saved = json.loads(saved)
+        self.assertEqual(saved["placement"], {"groups": [["fixed", None, None]], "wild": "fixed wild"})
+        self.assertEqual(saved["attempts_used"], 4)
+        self.assertEqual(saved["locked"], [1])
+        self.assertEqual(won, 1)
+        page = self.client.get("/boknections-archive/1").get_data(as_text=True)
+        self.assertIn(f'href="/post/{post_id}">Hint</a>', page)
+        self.post(self.client, f"/post/{post_id}/delete")
+        self.assertEqual(self.execute("SELECT post_id FROM boknections_archive"), [(None,)])
+        self.assertNotIn(f'href="/post/{post_id}">Hint</a>',
+                         self.client.get("/boknections-archive/1").get_data(as_text=True))
+
+    def test_game_hint_post_columns_are_added_for_existing_databases(self):
+        for table in ("crossword_state", "boknections_state", "boknections_archive"):
+            self.execute(f"ALTER TABLE {table} DROP COLUMN post_id")
+        self.blog.migrate_db()
+        for table in ("crossword_state", "boknections_state", "boknections_archive"):
+            self.assertIn("post_id", [row[1] for row in self.execute(f"PRAGMA table_info({table})")])
+
+    def test_snake_clue_keeps_connection_marker(self):
+        grid = "\n".join(["AB" + "#" * 13, "C" + "#" * 14] + ["#" * 15] * 13)
+        clues = {"A-0-0": "Primary ~!connD1", "D-0-0": ""}
+        self.post(self.client, "/admin/crossword", grid=grid, clues=json.dumps(clues),
+                  alternate_clues=json.dumps({"A-0-0": "Alternate"}))
+        page = self.client.get("/games").get_data(as_text=True)
+        self.assertIn("Primary", page)
+        self.assertNotIn("Show alternate hints", page)
+        self.assertIn('data-next="D-0-0"', page)
+
+    def test_existing_crosswords_gain_empty_alternate_clues_on_migration(self):
+        self.execute("INSERT INTO crossword_state (id, solution, clues) VALUES (1, ?, ?)",
+                     ("AB" + "#" * 223, '{"A-0-0":"Old clue"}'))
+        self.execute("INSERT INTO bokword_archive (solution, clues) VALUES (?, ?)",
+                     ("AB" + "#" * 223, '{"A-0-0":"Old clue"}'))
+        self.execute("ALTER TABLE crossword_state DROP COLUMN alternate_clues")
+        self.execute("ALTER TABLE bokword_archive DROP COLUMN alternate_clues")
+        self.blog.migrate_db()
+        self.assertIn("Old clue", self.client.get("/games").get_data(as_text=True))
+        page = self.client.get("/bokword-archive/1").get_data(as_text=True)
+        self.assertIn("Old clue", page)
+        self.assertNotIn("Show alternate hints", page)
+
     def test_replacing_boknections_archives_old_puzzle_and_victors(self):
         winner = self.add_user("Winner", connections=3)
         player = self.add_user("Player")
@@ -136,7 +405,7 @@ class AccountExploreScoresTests(unittest.TestCase):
         self.execute("INSERT INTO boknections_progress (user_id, puzzle_version, solved) VALUES (?, 1, 0)",
                      (player,))
         form["wild"] = "newwildcard"
-        self.assertEqual(self.post(self.client, "/admin/boknections", **form).status_code, 302)
+        self.assertEqual(self.post(self.client, "/admin/boknections", **{**form, "action": "publish"}).status_code, 302)
         puzzle, version = self.execute("SELECT puzzle, version FROM boknections_state")[0]
         self.assertEqual(json.loads(puzzle)["wild"], "newwildcard")
         self.assertEqual(version, 2)
@@ -215,7 +484,7 @@ class AccountExploreScoresTests(unittest.TestCase):
         self.assertIn("Archive victory earned", second.get("/boknections-archive/1").get_data(as_text=True))
         self.post(first, "/archive/boknections/1/reset")
         form["wild"] = "newwildcard"
-        self.post(self.client, "/admin/boknections", **form)
+        self.post(self.client, "/admin/boknections", **{**form, "action": "publish"})
         state = json.loads(self.execute(
             "SELECT state FROM archive_progress WHERE user_id = ? AND game = 'boknections'", (player,))[0][0])
         self.assertEqual(state, {})
@@ -330,7 +599,7 @@ class AccountExploreScoresTests(unittest.TestCase):
         self.execute("INSERT INTO archive_progress (user_id, game, entry_id, state, won) VALUES (?, 'hidden-bok', 1, '{}', 1)",
                      (later,))
         form["wild"] = "newwildcard"
-        self.post(self.client, "/admin/boknections", **form)
+        self.post(self.client, "/admin/boknections", **{**form, "action": "publish"})
         self.post(self.client, "/admin/bokopsaraki", answer="Next", hint="Next clue")
         for table in ("boknections_archive", "hidden_bok_archive"):
             rows = self.execute(f"SELECT victors FROM {table}")
@@ -750,6 +1019,121 @@ class AccountExploreScoresTests(unittest.TestCase):
         self.assertEqual(self.blog.excerpt_filter("[b]Bold[/b] text"), "Bold text")
         self.assertIn("[b]unclosed", str(self.blog.formatted_paragraphs("[b]unclosed")))
 
+    def test_missing_optional_font_directory_does_not_break_pages(self):
+        missing = str(Path(self.temp.name) / "missing-fonts")
+        self.execute("INSERT INTO posts (user_id, title, body) VALUES (?, 'Example', 'Text')", (self.admin_id,))
+        post_id = self.execute("SELECT id FROM posts WHERE title = 'Example'")[0][0]
+        with patch.object(self.blog, "FONT_DIR", missing), self.assertLogs(self.blog.app.logger, level="WARNING") as logs:
+            self.assertEqual(self.blog.app.test_client().get("/").status_code, 200)
+            for path in ("/", "/new", "/explore", "/u/Admin", f"/post/{post_id}", f"/post/{post_id}/edit"):
+                self.assertEqual(self.client.get(path).status_code, 200)
+            self.assertIn("Post font directory is missing", logs.output[0])
+            self.assertIn("Comic Sans MS", self.client.get("/new").get_data(as_text=True))
+        with patch.object(self.blog.os, "scandir", side_effect=PermissionError("access denied")):
+            with self.assertRaises(PermissionError):
+                self.blog.available_post_fonts()
+
+    def test_post_fonts_discover_files_and_render_safely(self):
+        font_dir = Path(self.temp.name) / "static" / "fonts"
+        font_dir.mkdir(parents=True)
+        (font_dir / "Wingdings 2.woff2").write_bytes(b"font data")
+        (font_dir / "My font & #1.otf").write_bytes(b"custom font")
+        for name in ("comic.ttf", "comicbd.ttf", "comici.ttf", "comicz.ttf",
+                     "My font & #1-Bold.otf", "My font & #1-BoldItalic.otf"):
+            (font_dir / name).write_bytes(b"variant")
+        (font_dir / "ignored.txt").write_text("not a font")
+        with patch.object(self.blog, "FONT_DIR", str(font_dir)), \
+                patch.object(self.blog.app, "_static_folder", str(font_dir.parent)):
+            fonts = self.blog.available_post_fonts()
+            custom = next(font for font in fonts if font["label"] == "My font & #1.otf")
+            comic = next(font for font in fonts if font["id"] == "comicsans")
+            self.assertEqual({(v["weight"], v["style"]) for v in comic["variants"]},
+                             {(400, "normal"), (700, "normal"), (700, "italic"), (400, "italic")})
+            self.assertEqual({(v["weight"], v["style"]) for v in custom["variants"]},
+                             {(400, "normal"), (700, "normal"), (700, "italic")})
+            form = self.client.get("/new").get_data(as_text=True)
+            for name in ("Wingdings", "Wingdings 2", "Wingdings 3", "Webdings",
+                         "Impact", "Jokerman", "Comic Sans MS", "My font &amp; #1.otf"):
+                self.assertIn(name, form)
+            self.assertNotIn("ignored.txt", form)
+            self.assertNotIn(">comicbd.ttf</option>", form)
+            self.assertNotIn(">My font &amp; #1-Bold.otf</option>", form)
+            self.assertIn("font-style: italic", form)
+            self.assertIn("font-weight: 700", form)
+            self.assertIn("data-post-editor", form)
+            body = (f'[font=wingdings2][b]Hello[/b][/font] '
+                    f'[font={custom["id"]}]<script>bad</script>[/font] '
+                    '[font=invalid" onclick="evil]text[/font]')
+            self.post(self.client, "/new", title="Fonts", body=body, text_color="#123456",
+                      title_color="#123456", background_color="#123456", accent_color="#123456",
+                      surface_color="#123456", button_text_color="#123456")
+            post_id = self.execute("SELECT id FROM posts WHERE title = 'Fonts'")[0][0]
+            post_response = self.client.get(f"/post/{post_id}")
+            self.assertIn("font-src 'self'", post_response.headers["Content-Security-Policy"])
+            page = post_response.get_data(as_text=True)
+            self.assertIn('<span class="post-font-wingdings2"><strong>Hello</strong></span>', page)
+            self.assertIn(f'<span class="post-font-{custom["id"]}">&lt;script&gt;bad&lt;/script&gt;</span>', page)
+            self.assertIn('/static/fonts/Wingdings%202.woff2', page)
+            self.assertIn('/static/fonts/My%20font%20%26%20%231.otf', page)
+            self.assertIn('font-family: "Wingdings"', page)
+            self.assertIn('[font=invalid&#34; onclick=&#34;evil]', page)
+            response = self.client.get("/static/fonts/My%20font%20%26%20%231.otf")
+            self.assertEqual(response.data, b"custom font")
+            response.close()
+            self.assertIn(body, self.client.get(f"/post/{post_id}/edit").get_data(as_text=True).replace(
+                "&lt;", "<").replace("&gt;", ">").replace("&#34;", '"'))
+            self.post(self.client, f"/post/{post_id}/edit", title="Fonts", body=body + " edited",
+                      text_color="#123456", title_color="#123456", background_color="#123456",
+                      accent_color="#123456", surface_color="#123456", button_text_color="#123456")
+            self.assertIn(" edited", self.client.get(f"/post/{post_id}").get_data(as_text=True))
+            self.assertEqual(self.blog.excerpt_filter("[font=impact]Two words[/font]"), "Two words")
+            self.assertEqual(self.blog.wordcount_filter("[font=impact]Two words[/font]"), 2)
+            self.assertIn("[font=impact]unclosed", str(self.blog.formatted_inline("[font=impact]unclosed")))
+
+    def test_post_text_sizes_render_safely_and_keep_formatting(self):
+        body = '[font=default][size=24][b]Hello[/b][/size][/font] [size=8]small[/size]'
+        self.execute("INSERT INTO posts (user_id, title, body) VALUES (?, ?, ?)",
+                     (self.admin_id, "Sizes", body))
+        post_id = self.execute("SELECT id FROM posts WHERE title = 'Sizes'")[0][0]
+        for path in (f"/post/{post_id}", f"/post/{post_id}/edit"):
+            page = self.client.get(path).get_data(as_text=True)
+            self.assertIn('<span class="post-font-default"><span style="font-size: 24px"><strong>Hello</strong></span></span>', page)
+            self.assertIn('<span style="font-size: 8px">small</span>', page)
+        self.assertIn('font-size: 72px', str(self.blog.formatted_inline('[size=72]large[/size]')))
+        self.assertIn('[size=7]bad[/size]', str(self.blog.formatted_inline('[size=7]bad[/size]')))
+        self.assertIn('[size=73]bad[/size]', str(self.blog.formatted_inline('[size=73]bad[/size]')))
+        self.assertIn('[size=24]unclosed', str(self.blog.formatted_inline('[size=24]unclosed')))
+        self.assertEqual(self.blog.wordcount_filter(body), 2)
+
+    def test_home_previews_keep_post_formatting_and_escape_html(self):
+        body = '[font=impact][size=24][b]Hello[/b] [i]world[/i][/size][/font] <script>alert(1)</script>'
+        self.execute("INSERT INTO posts (user_id, title, body) VALUES (?, ?, ?)",
+                     (self.admin_id, "Formatted home", body))
+        post_id = self.execute("SELECT id FROM posts WHERE title = 'Formatted home'")[0][0]
+        self.post(self.client, "/admin/featured", post_id=str(post_id))
+        page = self.client.get("/").get_data(as_text=True)
+        expected = '<span class="post-font-impact"><span style="font-size: 24px"><strong>Hello</strong> <em>world</em></span></span> &lt;script&gt;alert(1)&lt;/script&gt;'
+        for marker in ('class="lede"', 'id="longest-title"', 'id="admin-post-title"'):
+            section = page.split(marker, 1)[1].split("</section>", 1)[0]
+            self.assertIn(expected, section)
+        self.assertIn('.post-font-impact', page)
+
+    def test_home_excerpt_truncates_visible_text_and_balances_formatting(self):
+        excerpt = self.blog.home_excerpt_filter(
+            '  [font=impact][b]A & B\n\nC D E[/b][/font] tail', 9)
+        self.assertEqual(str(excerpt),
+                         '<span class="post-font-impact"><strong>A &amp; B C</strong></span>...')
+        self.assertEqual(excerpt.striptags(), "A & B C...")
+        self.assertEqual(str(self.blog.home_excerpt_filter('[u]ab[/u]\n\n[i]cd[/i]', 20)),
+                         '<u>ab</u> <em>cd</em>')
+        self.assertEqual(str(self.blog.home_excerpt_filter('[b]unclosed <x>', 50)),
+                         '[b]unclosed &lt;x&gt;')
+        for limit in (260, 320):
+            excerpt = self.blog.home_excerpt_filter('[size=24][u]' + 'one & two ' * 60 + '[/u][/size]', limit)
+            self.assertTrue(str(excerpt).endswith('</u></span>...'))
+            self.assertLessEqual(len(excerpt.striptags()) - 3, limit)
+            self.assertNotIn('&amp', str(excerpt).replace('&amp;', ''))
+
     def test_home_post_sections_and_games_are_separate(self):
         self.execute("INSERT INTO posts (user_id, title, body) VALUES (?, 'Short', 'one')", (self.admin_id,))
         self.execute("INSERT INTO posts (user_id, title, body) VALUES (?, 'Longest', '[i]one two three[/i]')", (self.admin_id,))
@@ -938,7 +1322,7 @@ class AccountExploreScoresTests(unittest.TestCase):
         form["wild"] = "wildcard"
         self.post(self.client, "/admin/boknections", **form)
         self.post(self.client, "/admin/boknections", **form)
-        self.post(self.client, "/admin/boknections", **{**form, "wild": "newwild"})
+        self.post(self.client, "/admin/boknections", **{**form, "wild": "newwild", "action": "publish"})
         self.execute("INSERT INTO posts (user_id, title, body) VALUES (?, 'Feature', 'body')", (self.admin_id,))
         post_id = self.execute("SELECT id FROM posts WHERE title = 'Feature'")[0][0]
         self.post(self.client, "/admin/featured", post_id=str(post_id))

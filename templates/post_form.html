@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% block title %}{{ 'Write a post' if mode == 'new' else 'Edit post' }} | {% endblock %}
+{% block extra_head %}{% include "_post_fonts.html" %}{% endblock %}
 {% block content %}
 <div class="wrap page narrow post-form-page">
   <h1 class="page-title">{{ 'Write a post' if mode == 'new' else 'Edit post' }}</h1>
@@ -10,11 +11,30 @@
       <input id="title" name="title" type="text" maxlength="120" value="{{ title }}" required>
     </div>
     <div class="field-group">
-      <label for="body">Post</label>
+      <label for="body" id="post-label">Post</label>
       {% set format_target = 'body' %}{% set format_all = true %}{% include "_format_toolbar.html" %}
+      <div class="post-format-options">
+        <div class="post-format-option">
+          <label for="post-font">Font</label>
+          <select id="post-font" data-post-font>
+            <option value="default">Default (Literata)</option>
+            {% for font in post_fonts %}<option value="{{ font.id }}">{{ font.label }}</option>{% endfor %}
+          </select>
+          <button type="button" class="button secondary" data-apply-post-font>Apply font</button>
+        </div>
+        <div class="post-format-option">
+          <label for="post-size">Text size (px)</label>
+          <input id="post-size" type="number" min="8" max="72" step="1" value="16" data-post-size>
+          <button type="button" class="button secondary" data-apply-post-size>Apply size</button>
+        </div>
+      </div>
+      <p class="help" role="status" data-post-font-status></p>
       <textarea id="body" name="body" rows="16" maxlength="20000" required aria-describedby="body-help">{{ body }}</textarea>
-      <p class="help" id="body-help">Leave a blank line between paragraphs. Use the buttons for bold, italic, underline and strike-through.</p>
+      <div id="post-editor" class="post-editor" contenteditable="true" role="textbox" aria-multiline="true" aria-required="true" aria-labelledby="post-label" aria-describedby="body-help" data-post-editor hidden>{{ body|formatted_editor }}</div>
+      <p class="help" id="body-help">Leave a blank line between paragraphs. Select text to apply a font or use the formatting buttons. Some fonts are only available if installed on the reader's device.</p>
     </div>
+    <fieldset class="post-options">
+      <legend>Image and video</legend>
     <div class="field-group">
       <label for="post-image">Post image</label>
       {% if post and post.image %}
@@ -29,6 +49,9 @@
       <input id="video-url" name="video_url" type="url" maxlength="2048" value="{{ request.form.get('video_url', '') if request.method == 'POST' else (post.video_url if post else '') }}" placeholder="https://...">
       <p class="help">YouTube, Vimeo, or a direct HTTPS MP4/WebM link.</p>
     </div>
+    </fieldset>
+    <fieldset class="post-options">
+      <legend>Colors</legend>
     <div class="field-group">
       <label for="template-name">Color template name</label>
       <input id="template-name" type="text" maxlength="60" data-template-name>
@@ -85,12 +108,13 @@
         </div>
       </div>
       <p class="help">Accent and surface colors apply to this post and its comments. The site header and footer keep their site colors.</p>
-      <aside class="color-preview" data-color-preview aria-label="Post color preview">
-        <h3><span data-preview-title>{{ title or 'Your post title' }}</span> <span class="tag preview-tag" aria-hidden="true">Featured this week</span></h3>
-        <p data-preview-body>{{ body or 'Your post body will use the selected body color.' }}</p>
-        <button class="button preview-button" type="button" data-preview-button>Sample button</button>
-      </aside>
     </div>
+    </fieldset>
+    <aside class="color-preview" data-color-preview aria-label="Post color preview">
+      <h3><span data-preview-title>{{ title or 'Your post title' }}</span> <span class="tag preview-tag" aria-hidden="true">Featured this week</span></h3>
+      <div data-preview-body data-post-preview>{{ body|formatted_paragraphs if body else 'Your post body will use the selected body color.' }}</div>
+      <button class="button preview-button" type="button" data-preview-button>Sample button</button>
+    </aside>
     <div class="actions">
       <button class="button" type="submit">{{ 'Publish' if mode == 'new' else 'Save changes' }}</button>
       <a href="{{ url_for('post', post_id=post.id) if mode == 'edit' else url_for('home') }}">Cancel</a>

@@ -2,6 +2,9 @@
 {% from "_macros.html" import post_row, pager with context %}
 {% from "_macros.html" import user_name %}
 {% block title %}Explore | {% endblock %}
+{% block extra_head %}
+  {% include "_post_fonts.html" %}
+{% endblock %}
 {% block content %}
 <div class="wrap page">
   <h1 class="page-title">Explore</h1>

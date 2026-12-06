@@ -1,0 +1,25 @@
+<style>
+  .post-font-default, font[face="post-font-default"] { font-family: var(--font-body); }
+  {% for font in post_fonts %}
+    {% for variant in font.variants %}
+      @font-face {
+        font-family: "post-font-{{ font.id }}";
+        src: url({{ ((url_for('static', filename='fonts/')|replace('&', '%26')) ~ variant.url_filename)|tojson }});
+        font-weight: {{ variant.weight }};
+        font-style: {{ variant.style }};
+        font-display: swap;
+      }
+    {% endfor %}
+    .post-font-{{ font.id }}, font[face="post-font-{{ font.id }}"] {
+      font-family: {% if font.variants %}"post-font-{{ font.id }}", {% endif %}{% if font.local %}{{ font.local|tojson }}, {% endif %}sans-serif;
+    }
+    {% for alias in font.aliases %}
+      @font-face {
+        font-family: "post-font-{{ alias.id }}";
+        src: url({{ ((url_for('static', filename='fonts/')|replace('&', '%26')) ~ alias.url_filename)|tojson }});
+        font-display: swap;
+      }
+      .post-font-{{ alias.id }} { font-family: "post-font-{{ alias.id }}", sans-serif; }
+    {% endfor %}
+  {% endfor %}
+</style>

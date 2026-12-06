@@ -43,7 +43,8 @@
                         {% if clue.next %}data-next="{{ clue.next }}"{% endif %}
                         data-key="{{ clue.key }}"
                         {% if clue.hidden %}hidden{% endif %}>
-                      <span class="crossword-clue-number">{{ clue.display_number }}.</span> {{ clue.hint }}
+                      <span class="crossword-clue-number">{{ clue.display_number }}.</span>
+                      <span>{{ clue.hint }}</span>
                       <span class="crossword-answer-length">({{ clue.lengths }})</span>
                     </li>
                   {% endfor %}
