@@ -25,7 +25,7 @@
   {% endif %}
   {% if video %}
     {% if video[0] == 'embed' %}
-      <iframe class="post-video" src="{{ video[1] }}" title="Video for {{ post.title }}" loading="lazy" referrerpolicy="no-referrer" allowfullscreen></iframe>
+      <iframe class="post-video" src="{{ video[1] }}" title="Video for {{ post.title }}" loading="lazy" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>
     {% else %}
       <video class="post-video" src="{{ video[1] }}" controls preload="metadata"></video>
     {% endif %}

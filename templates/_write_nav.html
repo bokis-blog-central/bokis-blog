@@ -1,0 +1,4 @@
+<nav class="games-nav" aria-label="Write">
+  <a href="{{ url_for('new_post') }}" {% if write_tab == 'new' %}aria-current="page"{% endif %}>New</a>
+  <a href="{{ url_for('drafts') }}" {% if write_tab == 'drafts' %}aria-current="page"{% endif %}>Drafts</a>
+</nav>

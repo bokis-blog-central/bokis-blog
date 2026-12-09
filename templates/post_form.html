@@ -3,9 +3,17 @@
 {% block extra_head %}{% include "_post_fonts.html" %}{% endblock %}
 {% block content %}
 <div class="wrap page narrow post-form-page">
-  <h1 class="page-title">{{ 'Write a post' if mode == 'new' else 'Edit post' }}</h1>
-  <form method="post" class="stack" enctype="multipart/form-data" data-color-templates="{{ g.user.id }}">
+  {% if mode == 'new' %}
+    <header class="games-header" style="margin-bottom: 1.25rem">
+      {% set write_tab = 'drafts' if request.endpoint in ('edit_draft', 'save_draft') else 'new' %}{% include "_write_nav.html" %}
+      <h1 class="page-title">Write a post</h1>
+    </header>
+  {% else %}
+    <h1 class="page-title">Edit post</h1>
+  {% endif %}
+  <form method="post" action="{{ url_for('new_post') if mode == 'new' else url_for('edit_post', post_id=post.id) }}" class="stack" enctype="multipart/form-data" data-color-templates="{{ g.user.id }}"{% if draft %} data-draft-id="{{ draft.id }}" data-draft-user="{{ g.user.id }}" data-draft-save="{{ url_for('save_draft', draft_id=draft.id) }}" data-draft-edit="{{ url_for('edit_draft', draft_id=draft.id) }}" data-draft-list="{{ url_for('drafts') }}"{% endif %}>
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    {% if draft %}<input type="hidden" name="draft_id" value="{{ draft.id }}">{% endif %}
     <div class="field-group">
       <label for="title">Title</label>
       <input id="title" name="title" type="text" maxlength="120" value="{{ title }}" required>
@@ -37,10 +45,10 @@
       <legend>Image and video</legend>
     <div class="field-group">
       <label for="post-image">Post image</label>
-      {% if post and post.image %}
-        <img class="upload-preview" src="{{ url_for('uploaded_file', filename=post.image) }}" alt="Current post image">
+      <div {% if draft %}data-draft-image{% endif %} {% if not post or not post.image %}hidden{% endif %}>
+        <img class="upload-preview" src="{% if post and post.image %}{{ url_for('draft_image', draft_id=draft.id) if draft else url_for('uploaded_file', filename=post.image) }}{% endif %}" alt="Current post image">
         <label class="check-field"><input type="checkbox" name="remove_image" value="1"> Remove current image</label>
-      {% endif %}
+      </div>
       <input id="post-image" name="image" type="file" accept="image/png,image/jpeg,image/gif,image/webp">
       <p class="help">Optional PNG, JPEG, GIF or WebP image; maximum 5 MB.</p>
     </div>
@@ -117,8 +125,10 @@
     </aside>
     <div class="actions">
       <button class="button" type="submit">{{ 'Publish' if mode == 'new' else 'Save changes' }}</button>
-      <a href="{{ url_for('post', post_id=post.id) if mode == 'edit' else url_for('home') }}">Cancel</a>
+      {% if draft %}<button class="button secondary" type="submit" formaction="{{ url_for('save_draft', draft_id=draft.id) }}" formnovalidate data-save-draft>Save draft</button>{% endif %}
+      <a href="{{ url_for('post', post_id=post.id) if mode == 'edit' else url_for('drafts') }}">Cancel</a>
     </div>
+    {% if draft %}<p class="help" role="status" data-draft-status>Drafts need at least 20 body words. Eligible drafts autosave every minute; recent changes are also stored in this browser.</p>{% endif %}
   </form>
 </div>
 {% endblock %}

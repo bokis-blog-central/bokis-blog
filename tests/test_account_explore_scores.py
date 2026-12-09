@@ -1367,6 +1367,110 @@ class AccountExploreScoresTests(unittest.TestCase):
         self.assertIn("Use a YouTube, Vimeo", response.get_data(as_text=True))
         self.assertEqual(self.execute("SELECT COUNT(*) FROM posts WHERE title = 'Video'"), [(3,)])
 
+    def test_drafts_are_private_and_can_be_published_with_saved_image(self):
+        self.client.get("/new")
+        draft_id = self.execute("SELECT id FROM post_drafts WHERE user_id = ?", (self.admin_id,))[0][0]
+        fields = dict(title="Unfinished", body=" ".join(["word"] * 20), video_url="https://youtu.be/abcdefghijk",
+                      text_color="#123456", title_color="#123456", background_color="#123456",
+                      accent_color="#123456", surface_color="#123456", button_text_color="#123456")
+        response = self.client.post(
+            f"/draft/{draft_id}/save", data={"csrf_token": "test-csrf", **fields,
+                                             "image": (io.BytesIO(b"GIF89atest"), "draft.gif")},
+            headers={"Accept": "application/json"})
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json["has_image"])
+        image = self.execute("SELECT image FROM post_drafts WHERE id = ?", (draft_id,))[0][0]
+        self.assertEqual(self.client.get(f"/uploads/{image}").status_code, 404)
+        response = self.client.get(f"/draft/{draft_id}/image")
+        self.assertEqual(response.status_code, 200)
+        response.close()
+        self.assertIn("Unfinished", self.client.get("/drafts").get_data(as_text=True))
+        self.assertEqual(self.execute("SELECT COUNT(*) FROM posts WHERE title = 'Unfinished'"), [(0,)])
+
+        other = self.blog.app.test_client()
+        self.login(other, self.add_user("Other"))
+        for path in (f"/draft/{draft_id}", f"/draft/{draft_id}/image"):
+            self.assertEqual(other.get(path).status_code, 404)
+        self.assertEqual(self.post(other, f"/draft/{draft_id}/save", **fields).status_code, 404)
+        self.assertEqual(self.post(other, f"/draft/{draft_id}/delete").status_code, 404)
+        self.assertNotIn("Unfinished", other.get("/drafts").get_data(as_text=True))
+
+        failed_save = self.post(self.client, f"/draft/{draft_id}/save", **fields,
+                                image=(io.BytesIO(b"not an image"), "invalid.gif"))
+        self.assertEqual(failed_save.status_code, 400)
+        self.assertIn("Upload a PNG, JPEG, GIF or WebP image.", failed_save.get_data(as_text=True))
+        self.assertIn('value="Unfinished"', failed_save.get_data(as_text=True))
+        self.assertEqual(self.execute("SELECT image FROM post_drafts WHERE id = ?", (draft_id,)), [(image,)])
+
+        invalid = self.post(self.client, "/new", draft_id=str(draft_id), **{**fields, "body": ""})
+        self.assertEqual(invalid.status_code, 200)
+        self.assertIn("The post body cannot be empty.", invalid.get_data(as_text=True))
+        self.assertEqual(self.execute("SELECT COUNT(*) FROM post_drafts WHERE id = ?", (draft_id,)), [(1,)])
+        fields["body"] = "Finished post"
+        published = self.post(self.client, "/new", draft_id=str(draft_id), **fields)
+        self.assertEqual(published.status_code, 302)
+        self.assertEqual(self.execute("SELECT COUNT(*) FROM post_drafts WHERE id = ?", (draft_id,)), [(0,)])
+        self.assertEqual(self.execute("SELECT image FROM posts WHERE title = 'Unfinished'"), [(image,)])
+        response = self.client.get(f"/uploads/{image}")
+        self.assertEqual(response.status_code, 200)
+        response.close()
+        self.assertIn("Finished post", self.client.get(published.location).get_data(as_text=True))
+
+    def test_draft_replacement_deletion_and_account_removal_clean_up_images(self):
+        self.client.get("/new")
+        draft_id = self.execute("SELECT id FROM post_drafts WHERE user_id = ?", (self.admin_id,))[0][0]
+        fields = dict(title="", body=" ".join(["word"] * 20), video_url="", text_color="#2E2836", title_color="#2E2836",
+                      background_color="#D9DD92", accent_color="#6A2E35", surface_color="#D3BE7A",
+                      button_text_color="#D9DD92")
+        self.post(self.client, f"/draft/{draft_id}/save", **fields,
+                  image=(io.BytesIO(b"GIF89afirst"), "first.gif"))
+        first = self.execute("SELECT image FROM post_drafts WHERE id = ?", (draft_id,))[0][0]
+        self.post(self.client, f"/draft/{draft_id}/save", **fields,
+                  image=(io.BytesIO(b"GIF89asecond"), "second.gif"))
+        second = self.execute("SELECT image FROM post_drafts WHERE id = ?", (draft_id,))[0][0]
+        self.assertFalse((Path(self.blog.UPLOAD_DIR) / first).exists())
+        self.assertTrue((Path(self.blog.UPLOAD_DIR) / second).exists())
+        self.post(self.client, f"/draft/{draft_id}/delete")
+        self.assertFalse((Path(self.blog.UPLOAD_DIR) / second).exists())
+
+        self.client.get("/new")
+        next_id = self.execute("SELECT id FROM post_drafts WHERE user_id = ?", (self.admin_id,))[0][0]
+        self.assertGreater(next_id, draft_id)
+        self.post(self.client, f"/draft/{next_id}/save", **fields,
+                  image=(io.BytesIO(b"GIF89athird"), "third.gif"))
+        third = self.execute("SELECT image FROM post_drafts WHERE id = ?", (next_id,))[0][0]
+        with self.blog.app.test_request_context():
+            self.blog.remove_user_account(self.admin_id, None)
+        self.assertFalse((Path(self.blog.UPLOAD_DIR) / third).exists())
+        self.assertEqual(self.execute("SELECT COUNT(*) FROM post_drafts"), [(0,)])
+
+    def test_draft_word_minimum_tabs_and_short_post_publication(self):
+        page = self.client.get("/new").get_data(as_text=True)
+        self.assertIn('aria-label="Write"', page)
+        self.assertRegex(page, r'href="/new"\s+aria-current="page"')
+        draft_id = self.execute("SELECT id FROM post_drafts WHERE user_id = ?", (self.admin_id,))[0][0]
+        drafts_page = self.client.get("/drafts").get_data(as_text=True)
+        self.assertRegex(drafts_page, r'href="/drafts"\s+aria-current="page"')
+        self.assertRegex(drafts_page, rf'<li hidden data-local-draft="{draft_id}"')
+        fields = dict(title="Threshold", body=" ".join(["word"] * 19) + " [b][/b]", video_url="",
+                      text_color="#2E2836", title_color="#2E2836", background_color="#D9DD92",
+                      accent_color="#6A2E35", surface_color="#D3BE7A", button_text_color="#D9DD92")
+        response = self.post(self.client, f"/draft/{draft_id}/save", **fields)
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("at least 20 words", response.get_data(as_text=True))
+        self.assertEqual(self.execute("SELECT body, saved FROM post_drafts WHERE id = ?", (draft_id,)), [("", 0)])
+        fields["body"] = "[b]" + " ".join(["word"] * 20) + "[/b]"
+        self.assertEqual(self.post(self.client, f"/draft/{draft_id}/save", **fields).status_code, 302)
+        self.assertNotRegex(self.client.get("/drafts").get_data(as_text=True),
+                            rf'<li hidden data-local-draft="{draft_id}"')
+        saved_body = fields["body"]
+        fields["body"] = "short"
+        self.assertEqual(self.post(self.client, f"/draft/{draft_id}/save", **fields).status_code, 400)
+        self.assertEqual(self.execute("SELECT body, saved FROM post_drafts WHERE id = ?", (draft_id,)), [(saved_body, 1)])
+        published = self.post(self.client, "/new", draft_id=str(draft_id), **fields)
+        self.assertEqual(published.status_code, 302)
+        self.assertIn("short", self.client.get(published.location).get_data(as_text=True))
+
     def test_gif_attachments_work_for_posts_and_comments(self):
         form = dict(title="GIF post", body="body", text_color="#123456", title_color="#123456",
                     background_color="#123456", accent_color="#123456", surface_color="#123456",

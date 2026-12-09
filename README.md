@@ -40,6 +40,13 @@ A small multi-user blog built with Flask and SQLite.
   HTTPS MP4/WebM video link, custom title,
   text, background, accent and surface colors, and comments. The site header and
   footer keep their fixed site colors. Admins can also delete posts.
+- New posts with at least 20 body words can be kept as private account drafts.
+  Open the Drafts tab under Write to continue, publish, or delete them. Eligible
+  drafts autosave every minute and keep recent text and color changes in the
+  same browser for crash recovery. Shorter changes are not saved as drafts; the
+  last eligible version remains available. Selected images upload when the
+  draft is eligible; wait for confirmation before closing. Editing published
+  posts does not create drafts, and short posts can still be published.
 - Save named post color templates in the current browser on the current device;
   they are not synced to other devices.
 - Comments support an optional image (including GIFs), likes, threaded replies, and a per-post comment

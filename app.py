@@ -109,6 +109,24 @@ CREATE TABLE IF NOT EXISTS posts (
 CREATE INDEX IF NOT EXISTS posts_created ON posts(created_at);
 CREATE INDEX IF NOT EXISTS posts_user ON posts(user_id, created_at);
 
+CREATE TABLE IF NOT EXISTS post_drafts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    title TEXT NOT NULL DEFAULT '',
+    body TEXT NOT NULL DEFAULT '',
+    image TEXT,
+    video_url TEXT NOT NULL DEFAULT '',
+    text_color TEXT NOT NULL DEFAULT '#2E2836',
+    title_color TEXT NOT NULL DEFAULT '#2E2836',
+    background_color TEXT NOT NULL DEFAULT '#D9DD92',
+    accent_color TEXT NOT NULL DEFAULT '#6A2E35',
+    surface_color TEXT NOT NULL DEFAULT '#D3BE7A',
+    button_text_color TEXT NOT NULL DEFAULT '#D9DD92',
+    saved INTEGER NOT NULL DEFAULT 1,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS post_drafts_user ON post_drafts(user_id, updated_at);
+
 CREATE TABLE IF NOT EXISTS likes (
     user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     post_id    INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
@@ -319,6 +337,9 @@ def migrate_db():
             "accent_color": "TEXT NOT NULL DEFAULT '#6A2E35'",
             "surface_color": "TEXT NOT NULL DEFAULT '#D3BE7A'",
             "button_text_color": "TEXT NOT NULL DEFAULT '#D9DD92'",
+        },
+        "post_drafts": {
+            "saved": "INTEGER NOT NULL DEFAULT 1",
         },
         "crossword_completions": {
             "guess": "TEXT",
@@ -1090,7 +1111,7 @@ def inject_site():
             "SELECT COUNT(*) FROM notifications WHERE user_id = ? AND is_read = 0",
             (g.user["id"],)).fetchone()[0]
     context = {"site_name": app.config["SITE_NAME"], "unread_notifications": unread}
-    if request.endpoint in ("post", "new_post", "edit_post", "home", "explore", "profile"):
+    if request.endpoint in ("post", "new_post", "edit_post", "edit_draft", "save_draft", "home", "explore", "profile"):
         context["post_fonts"] = available_post_fonts()
     return context
 
@@ -1811,12 +1832,114 @@ def unread_notifications():
 def uploaded_file(filename):
     if os.path.basename(filename) != filename:
         abort(404)
+    if db().execute("SELECT 1 FROM post_drafts WHERE image = ?", (filename,)).fetchone():
+        abort(404)
     return send_from_directory(UPLOAD_DIR, filename)
 
 
 # ----------------------------------------------------------------------
 # Writing and liking posts
 # ----------------------------------------------------------------------
+
+def get_draft(draft_id):
+    row = db().execute(
+        "SELECT * FROM post_drafts WHERE id = ? AND user_id = ?",
+        (draft_id, g.user["id"])).fetchone()
+    if row is None:
+        abort(404)
+    return row
+
+
+@app.get("/drafts")
+@login_required
+def drafts():
+    rows = db().execute(
+        "SELECT id, title, updated_at, saved FROM post_drafts WHERE user_id = ? "
+        "ORDER BY updated_at DESC, id DESC", (g.user["id"],)).fetchall()
+    response = app.make_response(render_template("drafts.html", drafts=rows))
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@app.get("/draft/<int:draft_id>/image")
+@login_required
+def draft_image(draft_id):
+    draft = get_draft(draft_id)
+    if not draft["image"]:
+        abort(404)
+    response = send_from_directory(UPLOAD_DIR, draft["image"])
+    response.headers["Cache-Control"] = "private, no-store"
+    return response
+
+
+@app.route("/draft/<int:draft_id>", methods=["GET"])
+@login_required
+def edit_draft(draft_id):
+    draft = get_draft(draft_id)
+    response = app.make_response(render_template(
+        "post_form.html", mode="new", draft=draft, post=draft,
+        **{name: draft[name] for name in (
+            "title", "body", "text_color", "title_color", "background_color",
+            "accent_color", "surface_color", "button_text_color")}))
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@app.post("/draft/<int:draft_id>/save")
+@login_required
+def save_draft(draft_id):
+    draft = get_draft(draft_id)
+    fields = ("title", "body", "video_url", "text_color", "title_color",
+              "background_color", "accent_color", "surface_color", "button_text_color")
+    values = {name: request.form.get(name, "") for name in fields}
+    if any(len(values[name]) > limit for name, limit in (
+            ("title", 120), ("body", 20000), ("video_url", 2048),
+            *[(name, 7) for name in fields[3:]])):
+        error = "A draft field exceeds its maximum length."
+    elif wordcount_filter(values["body"]) < 20:
+        error = "A draft needs at least 20 words in the post body."
+    else:
+        try:
+            image_data = read_uploaded_image(request.files.get("image"))
+            error = None
+        except ValueError as exc:
+            error = str(exc)
+    if error:
+        if request.accept_mimetypes.best == "application/json":
+            return jsonify(error=error), 400
+        flash(error, "error")
+        return render_template(
+            "post_form.html", mode="new", draft=draft, post=draft,
+            **{name: values[name] for name in fields if name != "video_url"}), 400
+    old_image = draft["image"]
+    image = store_uploaded_image(image_data) if image_data else old_image
+    if not image_data and request.form.get("remove_image") == "1":
+        image = None
+    db().execute(
+        "UPDATE post_drafts SET title = ?, body = ?, video_url = ?, text_color = ?, "
+        "title_color = ?, background_color = ?, accent_color = ?, surface_color = ?, "
+        "button_text_color = ?, image = ?, saved = 1, updated_at = datetime('now') "
+        "WHERE id = ? AND user_id = ?",
+        (*[values[name] for name in fields], image, draft_id, g.user["id"]))
+    db().commit()
+    if old_image != image:
+        remove_uploaded_image(old_image)
+    if request.accept_mimetypes.best == "application/json":
+        return jsonify(saved=True, has_image=bool(image))
+    flash("Draft saved.", "ok")
+    return redirect(url_for("drafts"))
+
+
+@app.post("/draft/<int:draft_id>/delete")
+@login_required
+def delete_draft(draft_id):
+    draft = get_draft(draft_id)
+    db().execute("DELETE FROM post_drafts WHERE id = ?", (draft_id,))
+    db().commit()
+    remove_uploaded_image(draft["image"])
+    flash("Draft deleted.", "ok")
+    return redirect(url_for("drafts"))
+
 
 def validate_post_form():
     title = request.form.get("title", "").strip()
@@ -1865,10 +1988,15 @@ def validate_post_form():
 @login_required
 def new_post():
     if request.method == "POST":
+        draft_id = request.form.get("draft_id", type=int)
+        if "draft_id" in request.form and draft_id is None:
+            abort(400, "Invalid draft.")
+        draft = get_draft(draft_id) if draft_id is not None else None
         (title, body, text_color, title_color, background_color,
          accent_color, surface_color, button_text_color, image_data, errors) = validate_post_form()
         if not errors:
-            image = store_uploaded_image(image_data)
+            image = store_uploaded_image(image_data) if image_data else (
+                draft["image"] if draft and request.form.get("remove_image") != "1" else None)
             cur = db().execute(
                 "INSERT INTO posts (user_id, title, body, image, text_color, title_color, "
                 "background_color, accent_color, surface_color, button_text_color, video_url) "
@@ -1881,7 +2009,11 @@ def new_post():
             notify_users((row["follower_id"] for row in followers),
                          f"{g.user['username']} published a new post: {title}",
                          url_for("post", post_id=cur.lastrowid))
+            if draft:
+                db().execute("DELETE FROM post_drafts WHERE id = ?", (draft_id,))
             db().commit()
+            if draft and draft["image"] != image:
+                remove_uploaded_image(draft["image"])
             flash("Post published.", "ok")
             return redirect(url_for("post", post_id=cur.lastrowid))
         for e in errors:
@@ -1893,12 +2025,18 @@ def new_post():
                                accent_color=accent_color or "#6A2E35",
                                surface_color=surface_color or "#D3BE7A",
                                button_text_color=button_text_color or "#D9DD92",
-                               post=None)
-    return render_template("post_form.html", mode="new", title="", body="",
-                           text_color="#2E2836", title_color="#2E2836",
-                           background_color="#D9DD92", accent_color="#6A2E35",
-                           surface_color="#D3BE7A", button_text_color="#D9DD92",
-                           post=None)
+                               draft=draft, post=draft)
+    cur = db().execute("INSERT INTO post_drafts (user_id, saved) VALUES (?, 0)", (g.user["id"],))
+    db().commit()
+    draft = get_draft(cur.lastrowid)
+    response = app.make_response(render_template(
+        "post_form.html", mode="new", title="", body="",
+        text_color="#2E2836", title_color="#2E2836",
+        background_color="#D9DD92", accent_color="#6A2E35",
+        surface_color="#D3BE7A", button_text_color="#D9DD92",
+        draft=draft, post=draft))
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @app.route("/post/<int:post_id>/edit", methods=["GET", "POST"])
@@ -2319,9 +2457,13 @@ def remove_user_account(user_id, avatar):
     db().execute(
         "DELETE FROM settings WHERE key IN ('guest_author_bokword', 'guest_author_boknections') "
         "AND value = ?", (str(user_id),))
+    draft_images = [row[0] for row in db().execute(
+        "SELECT image FROM post_drafts WHERE user_id = ? AND image IS NOT NULL", (user_id,))]
     db().execute("DELETE FROM users WHERE id = ?", (user_id,))
     db().commit()
     remove_uploaded_image(avatar)
+    for image in draft_images:
+        remove_uploaded_image(image)
 
 
 def signup_unlocked():

@@ -1278,6 +1278,7 @@ function initializePostEditor() {
     status.textContent = "Paste text into the editor instead of dropping it.";
   });
   form.addEventListener("submit", (event) => {
+    if (event.submitter?.hasAttribute("data-save-draft")) return;
     if (!body.value.trim() || body.value.length > body.maxLength) {
       event.preventDefault();
       status.textContent = !body.value.trim() ? "Enter a post." : "The post exceeds the 20,000-character limit, including formatting.";
@@ -1338,6 +1339,227 @@ function initializeFormatting() {
     body.focus();
     if (!selected) body.setSelectionRange(start + opening.length, start + opening.length);
     body.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
+function draftWordCount(text) {
+  const tokens = /\[(?:font=([a-z0-9_-]{1,80})|size=([89]|[1-6][0-9]|7[0-2])|\/(font|size)|(\/?)(b|i|u|s))\]/gi;
+  const stack = [{ name: null, text: "", opening: "" }];
+  let position = 0;
+  for (const token of text.matchAll(tokens)) {
+    stack.at(-1).text += text.slice(position, token.index);
+    const name = token[1] ? "font" : token[2] ? "size" : (token[3] || token[5]).toLowerCase();
+    if (!(token[3] || token[4])) {
+      stack.push({ name, text: "", opening: token[0] });
+    } else if (stack.length > 1 && stack.at(-1).name === name) {
+      stack.at(-2).text += stack.pop().text;
+    } else {
+      stack.at(-1).text += token[0];
+    }
+    position = token.index + token[0].length;
+  }
+  stack.at(-1).text += text.slice(position);
+  while (stack.length > 1) {
+    const part = stack.pop();
+    stack.at(-1).text += part.opening + part.text;
+  }
+  return stack[0].text.split(/[\u0009-\u000d\u001c-\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+/).filter(Boolean).length;
+}
+
+function initializeDrafts() {
+  const form = document.querySelector("[data-draft-save]");
+  const emptyMessage = document.querySelector("[data-no-drafts]");
+  const recoveryStatus = document.querySelector("[data-draft-recovery-status]");
+  document.querySelectorAll("[data-local-draft]").forEach((item) => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(`boki-draft-${item.dataset.draftUser}-${item.dataset.localDraft}`) || "null");
+      if (saved && typeof saved.body === "string" && draftWordCount(saved.body) >= 20) {
+        item.querySelector("[data-local-title]").textContent = saved.title || "Untitled draft";
+        item.hidden = false;
+        if (emptyMessage) emptyMessage.hidden = true;
+      }
+    } catch (error) {
+      if (recoveryStatus) recoveryStatus.textContent = "Could not read draft recovery data in this browser.";
+      console.error("Could not read draft recovery:", error);
+    }
+  });
+  document.querySelectorAll("[data-delete-draft]").forEach((deleteForm) => {
+    deleteForm.addEventListener("submit", () => {
+      try {
+        localStorage.removeItem(`boki-draft-${deleteForm.dataset.draftUser}-${deleteForm.dataset.deleteDraft}`);
+      } catch (error) {
+        console.error("Could not remove local draft recovery:", error);
+      }
+    });
+  });
+  if (!form) return;
+  const key = `boki-draft-${form.dataset.draftUser}-${form.dataset.draftId}`;
+  const fields = ["title", "body", "video_url", "text_color", "title_color",
+    "background_color", "accent_color", "surface_color", "button_text_color"];
+  const status = form.querySelector("[data-draft-status]");
+  const image = form.elements.image;
+  const imageArea = form.querySelector("[data-draft-image]");
+  const removeImage = form.elements.remove_image;
+  const editor = form.querySelector("[data-post-editor]");
+  let revision = 0;
+  let savedRevision = 0;
+  let pending = null;
+  let submitting = false;
+  let imageTimer;
+
+  if (location.pathname === "/new") history.replaceState(history.state, "", form.dataset.draftEdit);
+  try {
+    const saved = JSON.parse(localStorage.getItem(key) || "null");
+    if (saved && typeof saved.body === "string" && draftWordCount(saved.body) >= 20 &&
+        window.confirm("Recover unsaved changes from this browser?")) {
+      fields.forEach((name) => {
+        if (typeof saved[name] === "string") form.elements[name].value = saved[name];
+      });
+      removeImage.checked = Boolean(saved.remove_image);
+      if (editor && !editor.hidden) {
+        if (typeof saved.editor === "string") {
+          const template = document.createElement("template");
+          template.innerHTML = saved.editor;
+          const tags = new Set(["b", "strong", "i", "em", "u", "s", "strike", "del", "div", "p", "br", "span", "font"]);
+          const copy = (node) => {
+            if (node.nodeType === Node.TEXT_NODE) return document.createTextNode(node.nodeValue);
+            if (node.nodeType !== Node.ELEMENT_NODE) return document.createDocumentFragment();
+            const name = node.tagName.toLowerCase();
+            const result = tags.has(name) ? document.createElement(name) : document.createDocumentFragment();
+            if (tags.has(name)) {
+              const fontClass = [...node.classList].find((item) => /^post-font-[a-z0-9_-]{1,80}$/.test(item));
+              if (fontClass) result.className = fontClass;
+              const face = node.getAttribute("face");
+              if (name === "font" && face && /^post-font-[a-z0-9_-]{1,80}$/i.test(face)) result.setAttribute("face", face);
+              ["fontFamily", "fontSize", "fontWeight", "fontStyle", "textDecorationLine"].forEach((property) => {
+                if (node.style[property]) result.style[property] = node.style[property];
+              });
+            }
+            node.childNodes.forEach((child) => result.append(copy(child)));
+            return result;
+          };
+          editor.replaceChildren(...Array.from(template.content.childNodes, copy));
+        } else if (form.elements.body.value.trim()) renderPostPreview(editor, form.elements.body.value);
+        else editor.replaceChildren();
+      }
+      fields.forEach((name) => form.elements[name].dispatchEvent(new Event("input", { bubbles: true })));
+      revision++;
+      status.textContent = "Recovered unsaved changes from this browser.";
+    } else if (saved) {
+      localStorage.removeItem(key);
+    }
+  } catch (error) {
+    status.textContent = "Could not restore local draft recovery. Your server-saved draft is still available.";
+    console.error("Could not restore draft:", error);
+  }
+
+  function remember() {
+    revision++;
+    if (draftWordCount(form.elements.body.value) < 20) {
+      status.textContent = "Drafts need at least 20 body words. The last saved version is unchanged.";
+      return;
+    }
+    const data = Object.fromEntries(fields.map((name) => [name, form.elements[name].value]));
+    data.remove_image = removeImage.checked;
+    if (editor && !editor.hidden) data.editor = editor.innerHTML;
+    try {
+      localStorage.setItem(key, JSON.stringify(data));
+    } catch (error) {
+      status.textContent = "Could not save recovery data in this browser. Save the draft before leaving.";
+      console.error("Could not save local draft recovery:", error);
+    }
+  }
+
+  async function save() {
+    if (draftWordCount(form.elements.body.value) < 20) {
+      throw new Error("A draft needs at least 20 words in the post body.");
+    }
+    if (pending) {
+      await pending;
+      if (revision !== savedRevision || image.files.length) return save();
+      return;
+    }
+    const snapshot = revision;
+    const selectedFile = image.files[0];
+    const data = new FormData(form);
+    status.textContent = "Saving draft...";
+    pending = (async () => {
+      const response = await fetch(form.dataset.draftSave, {
+        method: "POST", credentials: "same-origin", headers: { Accept: "application/json" }, body: data,
+      });
+      if (!response.ok || response.redirected) {
+        const detail = response.headers.get("content-type")?.includes("application/json") ? await response.json() : null;
+        throw new Error(detail?.error || "Could not save draft. Check your connection and sign-in.");
+      }
+      const result = await response.json();
+      if (selectedFile && image.files[0] === selectedFile) image.value = "";
+      if (revision === snapshot) {
+        savedRevision = snapshot;
+        try {
+          localStorage.removeItem(key);
+        } catch (error) {
+          console.error("Could not clear local draft recovery:", error);
+        }
+        removeImage.checked = false;
+        imageArea.hidden = !result.has_image;
+        if (result.has_image) imageArea.querySelector("img").src = `${form.dataset.draftEdit}/image?${Date.now()}`;
+        status.textContent = "Draft saved.";
+      } else {
+        status.textContent = "Draft saved; newer changes are waiting to be saved.";
+      }
+    })();
+    try {
+      await pending;
+    } finally {
+      pending = null;
+    }
+  }
+
+  form.addEventListener("input", (event) => {
+    if (fields.includes(event.target.name) || event.target.hasAttribute("data-color-wheel")) {
+      remember();
+      if (image.files.length && draftWordCount(form.elements.body.value) >= 20 && !pending) {
+        clearTimeout(imageTimer);
+        imageTimer = setTimeout(() => save().catch((error) => { status.textContent = error.message; }), 0);
+      }
+    }
+  });
+  form.addEventListener("change", (event) => {
+    if (event.target === removeImage || event.target === image) {
+      remember();
+      clearTimeout(imageTimer);
+      if (draftWordCount(form.elements.body.value) >= 20) {
+        imageTimer = setTimeout(() => save().catch((error) => { status.textContent = error.message; }), 0);
+      }
+    }
+  });
+  setInterval(() => {
+    if ((revision !== savedRevision || image.files.length) && draftWordCount(form.elements.body.value) >= 20) {
+      save().catch((error) => { status.textContent = error.message; });
+    }
+  }, 60000);
+  form.addEventListener("submit", async (event) => {
+    if (submitting || event.defaultPrevented) return;
+    event.preventDefault();
+    try {
+      if (event.submitter?.hasAttribute("data-save-draft")) {
+        await save();
+        if (revision !== savedRevision || image.files.length) await save();
+        location.href = form.dataset.draftList;
+      } else {
+        if (draftWordCount(form.elements.body.value) >= 20) {
+          await save();
+          if (revision !== savedRevision || image.files.length) await save();
+        } else if (pending) {
+          await pending;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        submitting = true;
+        form.requestSubmit(event.submitter);
+      }
+    } catch (error) {
+      status.textContent = error.message;
+    }
   });
 }
 
@@ -1855,6 +2077,7 @@ initializeAdminCrossword();
 initializeCrosswordSolver();
 initializeBoknections();
 initializeFormatting();
+initializeDrafts();
 initializeHiddenBok();
 initializeAdminSearch();
 initializeScoreAdminSearch();

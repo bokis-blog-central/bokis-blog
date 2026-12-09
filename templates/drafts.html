@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block title %}Drafts | {% endblock %}
+{% block content %}
+<div class="wrap page narrow">
+  <header class="games-header" style="margin-bottom: 1.25rem">
+    {% set write_tab = 'drafts' %}{% include "_write_nav.html" %}
+    <h1 class="page-title">Drafts</h1>
+  </header>
+  <p>Only you can see your drafts.</p>
+  {% set saved_drafts = drafts|selectattr('saved')|list %}
+    <p class="help" role="status" data-draft-recovery-status></p>
+    <ol class="post-list" data-draft-list>
+      {% for draft in drafts %}
+        <li {% if not draft.saved %}hidden data-local-draft="{{ draft.id }}" data-draft-user="{{ g.user.id }}"{% endif %}>
+          <h2><a href="{{ url_for('edit_draft', draft_id=draft.id) }}" {% if not draft.saved %}data-local-title{% endif %}>{{ draft.title or 'Untitled draft' }}</a></h2>
+          <p class="muted">{% if draft.saved %}Last saved {{ draft.updated_at|date }}{% else %}Recovery available in this browser{% endif %}</p>
+          <form method="post" action="{{ url_for('delete_draft', draft_id=draft.id) }}" data-delete-draft="{{ draft.id }}" data-draft-user="{{ g.user.id }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <button type="submit" class="button secondary">Delete draft</button>
+          </form>
+        </li>
+      {% endfor %}
+    </ol>
+    <p class="empty" data-no-drafts {% if saved_drafts %}hidden{% endif %}>You have no drafts yet.</p>
+</div>
+{% endblock %}
