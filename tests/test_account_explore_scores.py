@@ -1749,6 +1749,44 @@ class AccountExploreScoresTests(unittest.TestCase):
         self.assertEqual(re.findall(r'<input type="text" value="([^"]*)"[^>]*data-hidden-square', page),
                          ["", "", "", ""])
 
+    def test_hidden_bok_incorrect_checks_keep_correct_characters_in_live_and_archive(self):
+        answer = "ΓάA 👩‍👩‍👧‍👦!"
+        attempt = [["γ", "α\u0301", "X"], ["👩‍👩‍👧‍👦", "?"]]
+        kept = [["γ", "α\u0301", ""], ["👩‍👩‍👧‍👦", ""]]
+        player = self.add_user("Player")
+        client = self.blog.app.test_client()
+        self.login(client, player)
+        self.post(self.client, "/admin/bokopsaraki", answer=answer, hint="A clue")
+        self.post(self.client, "/admin/bokopsaraki/toggle", enabled="1")
+        self.post(client, "/bokopsaraki/play", version="1", action="save", cells=json.dumps(attempt))
+        self.assertEqual(json.loads(self.execute(
+            "SELECT cells FROM hidden_bok_progress WHERE user_id = ?", (player,))[0][0]), attempt)
+        result = self.post(client, "/bokopsaraki/play", version="1", action="check",
+                           cells=json.dumps(attempt))
+        self.assertFalse(result.json["solved"])
+        self.assertEqual(result.json["cells"], kept)
+        self.assertEqual(json.loads(self.execute(
+            "SELECT cells FROM hidden_bok_progress WHERE user_id = ?", (player,))[0][0]), kept)
+        page = client.get("/games").get_data(as_text=True)
+        self.assertEqual(re.findall(r'<input type="text" value="([^"]*)"[^>]*data-hidden-square', page),
+                         ["γ", "α\u0301", "", "👩‍👩‍👧‍👦", ""])
+        self.assertEqual(self.execute("SELECT bokopsaraki_victories FROM users WHERE id = ?", (player,)), [(0,)])
+        wrong_accent = [["γ", "α", "a"], ["👩‍👩‍👧‍👦", "!"]]
+        result = self.post(client, "/bokopsaraki/play", version="1", action="check",
+                           cells=json.dumps(wrong_accent))
+        self.assertEqual(result.json["cells"], [["γ", "", "a"], ["👩‍👩‍👧‍👦", "!"]])
+
+        self.post(self.client, "/admin/bokopsaraki", answer="Next", hint="Next clue")
+        result = self.post(client, "/hidden-bok-archive/1/check", cells=json.dumps(attempt))
+        self.assertFalse(result.json["solved"])
+        self.assertEqual(result.json["cells"], kept)
+        page = client.get("/hidden-bok-archive/1").get_data(as_text=True)
+        self.assertEqual(re.findall(r'<input type="text" value="([^"]*)"[^>]*data-hidden-square', page),
+                         ["γ", "α\u0301", "", "👩‍👩‍👧‍👦", ""])
+        solved = [["γ", "α\u0301", "a"], ["👩‍👩‍👧‍👦", "!"]]
+        self.assertTrue(self.post(client, "/hidden-bok-archive/1/check",
+                                  cells=json.dumps(solved)).json["solved"])
+
     def test_hidden_bok_cell_migration_preserves_existing_progress(self):
         self.post(self.client, "/admin/bokopsaraki", answer="AB", hint="A clue")
         self.post(self.client, "/admin/bokopsaraki/toggle", enabled="1")

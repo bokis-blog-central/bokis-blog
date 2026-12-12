@@ -1780,7 +1780,9 @@ function initializeHiddenBok() {
     clearTimeout(timer);
     timer = null;
     const button = root.querySelector("[data-hidden-check]");
+    if (button.disabled) return;
     button.disabled = true;
+    inputs.forEach((input) => { input.disabled = true; });
     try {
       await pending;
       if (inputs.some((input) => !input.value)) {
@@ -1788,20 +1790,28 @@ function initializeHiddenBok() {
         status.textContent = "Fill every box before checking.";
         return;
       }
-      const response = await fetch(root.dataset.checkUrl, {
+      pending = fetch(root.dataset.checkUrl, {
         method: "POST", credentials: "same-origin",
         headers: { "Content-Type": "application/x-www-form-urlencoded" },
         body: new URLSearchParams({ csrf_token: root.dataset.csrf, version: root.dataset.version ?? "",
           action: "check", cells: JSON.stringify(values()) }),
+      }).then((response) => {
+        if (!response.ok) throw new Error("Could not check your answer.");
+        return response.json();
       });
-      if (!response.ok) throw new Error("Could not check your answer.");
-      const result = await response.json();
+      const result = await pending;
       if (result.solved) window.location.reload();
-      else status.textContent = "Not quite. Try again.";
+      else {
+        words.forEach((word, wordIndex) => {
+          word.forEach((input, cellIndex) => { input.value = result.cells[wordIndex][cellIndex]; });
+        });
+        status.textContent = "Not quite. Correct characters have been kept.";
+      }
     } catch (error) {
       status.textContent = error.message;
     } finally {
       button.disabled = false;
+      inputs.forEach((input) => { input.disabled = false; });
     }
   });
   document.querySelector("[data-archive-reset]")?.addEventListener("submit", async (event) => {

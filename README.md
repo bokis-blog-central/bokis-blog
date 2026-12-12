@@ -101,7 +101,8 @@ A small multi-user blog built with Flask and SQLite.
   `[s]strike-through[/s]`. The primary hint is saved when the puzzle is archived.
   Answers can include Greek, English, numbers, symbols and emoji; each
   grapheme has an editable square and spaces separate words. Checking ignores case
-  and repeated whitespace but preserves accents. Answers can be up to 500
+  and repeated whitespace but preserves accents. An incorrect check keeps correctly
+  positioned characters editable and clears the others. Answers can be up to 500
   characters and hints up to 10,000. Solvers earn a red 🟘 and a cumulative
   victory; replacing the puzzle archives it and clears current badges. Existing
   word-ladder victory totals are retained, but old ladder puzzles are not

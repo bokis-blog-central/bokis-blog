@@ -79,13 +79,46 @@ test("Hidden Bok checks with the check button outside its answer form", async ()
     document: { querySelector: (selector) => selector === "[data-hidden-bok]" ? root : null },
     window: { addEventListener() {} },
     Intl, URLSearchParams, clearTimeout() {}, setTimeout() {},
-    fetch: async () => ({ ok: true, json: async () => ({ solved: false }) }),
+    fetch: async () => ({ ok: true, json: async () => ({ solved: false, cells: [["A"]] }) }),
   });
   await submit({ preventDefault() {} });
   assert.equal(status.textContent, "Fill every box before checking.");
   assert.equal(button.disabled, false);
   input.value = "A";
   await submit({ preventDefault() {} });
-  assert.equal(status.textContent, "Not quite. Try again.");
+  assert.equal(status.textContent, "Not quite. Correct characters have been kept.");
   assert.equal(button.disabled, false);
+  assert.equal(input.disabled, false);
+});
+
+test("incorrect checks display saved correct characters and prevent edits in flight", async () => {
+  const button = { disabled: false };
+  const status = { textContent: "" };
+  const inputs = ["A", "X"].map((value) => ({ value, disabled: false, addEventListener() {} }));
+  let submit;
+  let finish;
+  const form = { addEventListener: (_, listener) => { submit = listener; } };
+  const root = {
+    dataset: { csrf: "csrf", version: "1", checkUrl: "/check" },
+    querySelector: (selector) => ({
+      "[data-hidden-form]": form,
+      "[data-hidden-status]": status,
+      "[data-hidden-check]": button,
+    })[selector],
+    querySelectorAll: () => [{ querySelectorAll: () => inputs }],
+  };
+  vm.runInNewContext(`${initializer}\ninitializeHiddenBok();`, {
+    document: { querySelector: (selector) => selector === "[data-hidden-bok]" ? root : null },
+    window: { addEventListener() {} },
+    Intl, URLSearchParams, clearTimeout() {}, setTimeout() {},
+    fetch: () => new Promise((resolve) => { finish = resolve; }),
+  });
+  const checking = submit({ preventDefault() {} });
+  await Promise.resolve();
+  assert.ok(inputs.every((input) => input.disabled));
+  finish({ ok: true, json: async () => ({ solved: false, cells: [["A", ""]] }) });
+  await checking;
+  assert.deepEqual(inputs.map((input) => input.value), ["A", ""]);
+  assert.ok(inputs.every((input) => !input.disabled));
+  assert.equal(status.textContent, "Not quite. Correct characters have been kept.");
 });

@@ -779,6 +779,13 @@ def hidden_bok_cells(answer, shape):
     return result
 
 
+def correct_hidden_bok_cells(cells, answer):
+    solution = hidden_bok_cells(answer, hidden_bok_shape(answer))
+    return [[cell if hidden_bok_key(cell) == hidden_bok_key(correct) else ""
+             for cell, correct in zip(word, answer_word)]
+            for word, answer_word in zip(cells, solution)]
+
+
 def validate_hidden_bok_cells(cells, shape):
     if not isinstance(cells, list) or len(cells) != len(shape):
         abort(400)
@@ -2858,6 +2865,9 @@ def play_bokopsaraki():
     if was_solved:
         db().commit()
         return jsonify(solved=True, saved=True)
+    if request.form.get("action") == "check" and not solved and cells is not None:
+        cells = correct_hidden_bok_cells(cells, puzzle["answer"])
+        guess = validate_hidden_bok_cells(cells, hidden_bok_shape(puzzle["answer"]))
     db().execute(
         "INSERT INTO hidden_bok_progress (user_id, puzzle_version, answer, cells, solved) VALUES (?, ?, ?, ?, ?) "
         "ON CONFLICT(user_id, puzzle_version) DO UPDATE SET answer = excluded.answer, "
@@ -2868,7 +2878,7 @@ def play_bokopsaraki():
         db().execute("UPDATE users SET bokopsaraki_victories = bokopsaraki_victories + 1 WHERE id = ?",
                      (g.user["id"],))
     db().commit()
-    return jsonify(solved=solved, saved=True)
+    return jsonify(solved=solved, saved=True, cells=cells)
 
 
 @app.post("/admin/boknections")
@@ -3800,6 +3810,9 @@ def check_hidden_bok_archive(entry_id):
         abort(400)
     solved = ((cells is None or all(cell for word in cells for cell in word))
               and hidden_bok_key(guess) == hidden_bok_key(row["answer"]))
+    if not solved and cells is not None:
+        cells = correct_hidden_bok_cells(cells, row["answer"])
+        guess = validate_hidden_bok_cells(cells, hidden_bok_shape(row["answer"]))
     db().execute("BEGIN IMMEDIATE")
     state, won = load_archive_progress("hidden-bok", entry_id)
     state.update(answer=guess, solved=solved or state.get("solved", False))
@@ -3809,7 +3822,7 @@ def check_hidden_bok_archive(entry_id):
         state["cells"] = cells
     save_archive_state("hidden-bok", entry_id, state, won or solved)
     db().commit()
-    return jsonify(solved=solved)
+    return jsonify(solved=solved, cells=cells)
 
 
 @app.get("/admin/archive")
