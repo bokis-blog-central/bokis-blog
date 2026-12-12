@@ -1001,6 +1001,87 @@ class AccountExploreScoresTests(unittest.TestCase):
         by_key = {entry["key"]: entry for entry in view}
         self.assertEqual(by_key["A-0-0"]["lengths"], "4")
 
+    def test_snakes_can_connect_answers_with_the_same_direction(self):
+        solution = "AB" + "#" * 13 + "CD" + "#" * 13 + "#" * (15 * 13)
+        grid = "\n".join(solution[i:i + 15] for i in range(0, 225, 15))
+        clues = {"A-0-0": "Across ~!connA2", "A-1-0": "",
+                 "D-0-0": "Down ~!connD2", "D-0-1": ""}
+        validated, _, error = self.blog.validate_crossword(grid, json.dumps(clues))
+        self.assertIsNone(error)
+        entries, _ = self.blog.crossword_view({"solution": validated, "clues": clues})
+        by_key = {entry["key"]: entry for entry in entries}
+        self.assertEqual(by_key["A-0-0"]["next"], "A-1-0")
+        self.assertEqual(by_key["D-0-0"]["next"], "D-0-1")
+        self.assertEqual(by_key["A-0-0"]["lengths"], "4")
+        self.assertEqual(by_key["D-0-0"]["lengths"], "4")
+        clues["A-1-0"] = "~!connA1"
+        self.assertIn("cycle", self.blog.validate_crossword(grid, json.dumps(clues))[2])
+
+    def test_scatter_clues_validate_and_render_in_live_and_archived_bokword(self):
+        solution = "AB" + "#" * 13 + "CD" + "#" * 13 + "#" * (15 * 13)
+        grid = "\n".join(solution[i:i + 15] for i in range(0, 225, 15))
+        clues = {"A-0-0": "Across ~!connA2", "A-1-0": "",
+                 "D-0-0": "Down one", "D-0-1": "Down two",
+                 "S-1": "Scattered ~!scat(2,2)(1,1)(2,1)"}
+        _, _, error = self.blog.validate_crossword(grid, json.dumps(clues))
+        self.assertIsNone(error)
+        for invalid in ("~!scat(1,1)", "~!scat(1,1)(1,1)",
+                        "~!scat(1,1)(1,3)", "~!scat(1,1)(16,1)",
+                        "~!scat(1,1)(x,2)", "~!scat(1,1)(2,2) extra"):
+            bad = {**clues, "S-1": "Scattered " + invalid}
+            self.assertIsNotNone(self.blog.validate_crossword(grid, json.dumps(bad))[2], invalid)
+        full = "A" * 225
+        full_grid = "\n".join(full[i:i + 15] for i in range(0, 225, 15))
+        all_clues = {entry["key"]: "Clue" for entry in self.blog.crossword_entries(full)}
+        all_clues["S-1"] = "Long ~!scat" + "".join(
+            f"({row},{col})" for row in range(1, 16) for col in range(1, 16))
+        self.assertIsNone(self.blog.validate_crossword(full_grid, json.dumps(all_clues))[2])
+        self.post(self.client, "/admin/crossword", grid=grid, clues=json.dumps(clues))
+        for page in [self.client.get("/games").get_data(as_text=True)]:
+            self.assertIn("<h3>Scatter</h3>", page)
+            self.assertIn('data-cells="16,0,15"', page)
+            self.assertIn("Scattered", page)
+            self.assertNotIn("~!scat", page)
+            self.assertIn("is-connected is-scatter", page)
+        admin = self.client.get("/admin").get_data(as_text=True)
+        self.assertIn("Scattered ~!scat(2,2)(1,1)(2,1)", admin)
+        self.post(self.client, "/admin/crossword/archive")
+        archived = self.client.get("/bokword-archive/1").get_data(as_text=True)
+        self.assertIn('data-cells="16,0,15"', archived)
+        self.assertIn("is-connected is-scatter", archived)
+
+    def test_scatter_can_include_isolated_cells_without_allowing_unclued_cells(self):
+        rows = ["AB" + "#" * 13, "#" * 15, "##C" + "#" * 12] + ["#" * 15] * 12
+        grid = "\n".join(rows)
+        clues = {"A-0-0": "Across", "S-1": "Scatter ~!scat(3,3)(1,1)"}
+        solution, _, error = self.blog.validate_crossword(grid, json.dumps(clues))
+        self.assertIsNone(error)
+        entries, _ = self.blog.crossword_view({"solution": solution, "clues": clues})
+        self.assertEqual(next(entry["cells"] for entry in entries if entry["direction"] == "scatter"), [32, 0])
+        self.assertIsNotNone(self.blog.validate_crossword(grid, json.dumps({"A-0-0": "Across"}))[2])
+        self.post(self.client, "/admin/crossword", grid=grid, clues=json.dumps(clues))
+        page = self.client.get("/games").get_data(as_text=True)
+        self.assertIn('data-cells="32,0"', page)
+        self.assertRegex(page, r'is-scatter"[^>]*data-crossword-square="32"')
+        self.post(self.client, "/admin/crossword/archive")
+        self.assertIn('data-cells="32,0"', self.client.get("/bokword-archive/1").get_data(as_text=True))
+
+    def test_crossword_can_consist_entirely_of_scatter_cells(self):
+        rows = ["A" + "#" * 14, "#" * 15, "##B" + "#" * 12] + ["#" * 15] * 12
+        grid = "\n".join(rows)
+        clues = {"S-1": "Only scatter ~!scat(3,3)(1,1)"}
+        solution, _, error = self.blog.validate_crossword(grid, json.dumps(clues))
+        self.assertIsNone(error)
+        entries, _ = self.blog.crossword_view({"solution": solution, "clues": clues})
+        self.assertEqual(entries[0]["cells"], [32, 0])
+        self.post(self.client, "/admin/crossword", grid=grid, clues=json.dumps(clues))
+        page = self.client.get("/games").get_data(as_text=True)
+        self.assertIn('data-cells="32,0"', page)
+        self.assertEqual(self.execute("SELECT solution FROM crossword_state"), [(solution,)])
+        self.assertEqual(
+            self.blog.validate_crossword("\n".join(["#" * 15] * 15), "{}")[2],
+            "Add letters to the grid before saving.")
+
     def test_post_formatting_escapes_html_and_keeps_plain_comments(self):
         body = '[b]Bold [u]under[/u][/b] [i]italic[/i] [s]strike[/s]\n\n<script>alert(1)</script>'
         self.execute("INSERT INTO posts (user_id, title, body) VALUES (?, ?, ?)",

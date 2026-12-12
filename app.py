@@ -532,7 +532,6 @@ def get_crossword():
 def crossword_entries(solution):
     across_entries = []
     down_entries = []
-    covered = set()
 
     for row in range(15):
         for col in range(15):
@@ -546,7 +545,6 @@ def crossword_entries(solution):
                        and solution[index + across_length] != "#"):
                     across_length += 1
                 if across_length >= 2:
-                    covered.update(range(index, index + across_length))
                     across_entries.append({
                         "key": f"A-{row}-{col}", "direction": "across",
                         "number": len(across_entries) + 1, "row": row, "col": col,
@@ -563,16 +561,12 @@ def crossword_entries(solution):
                    and solution[index + down_length * 15] != "#"):
                 down_length += 1
             if down_length >= 2:
-                covered.update(index + length * 15 for length in range(down_length))
                 down_entries.append({
                     "key": f"D-{row}-{col}", "direction": "down",
                     "number": len(down_entries) + 1, "row": row, "col": col,
                     "length": down_length,
                 })
 
-    active = {index for index, char in enumerate(solution) if char != "#"}
-    if covered != active:
-        return None
     return across_entries + down_entries
 
 
@@ -610,8 +604,6 @@ def crossword_connections(entries, clues):
         target = by_code.get((letter, int(number)))
         if target is None:
             return None, f"Connection ~!conn{letter}{number} does not match an answer."
-        if target["direction"] == entry["direction"]:
-            return None, "A connection must join an across answer with a down answer."
         connections[entry["key"]] = target["key"]
     targets = list(connections.values())
     if len(set(targets)) != len(targets):
@@ -625,6 +617,31 @@ def crossword_connections(entries, clues):
             visited.add(current)
             current = connections[current]
     return connections, None
+
+
+SCATTER_KEY_RE = re.compile(r"S-([1-9]\d*)\Z")
+SCATTER_TAG_RE = re.compile(r"~!scat((?:\(\d+,\d+\))+)\s*\Z")
+SCATTER_CELL_RE = re.compile(r"\((\d+),(\d+)\)")
+
+
+def parse_scatter_hint(hint, solution):
+    match = SCATTER_TAG_RE.search(hint)
+    if not match or "~!scat" in hint[:match.start()] or not hint[:match.start()].strip():
+        return None, "Each scatter clue needs a hint followed by ~!scat(1,1)(1,2)."
+    cells = []
+    for row, col in SCATTER_CELL_RE.findall(match.group(1)):
+        row, col = int(row), int(col)
+        if not (1 <= row <= 15 and 1 <= col <= 15):
+            return None, "Scatter cells must use rows and columns from 1 to 15."
+        index = (row - 1) * 15 + col - 1
+        if solution[index] == "#":
+            return None, "Scatter words cannot use blocked cells."
+        if index in cells:
+            return None, "A scatter word cannot use the same cell twice."
+        cells.append(index)
+    if len(cells) < 2:
+        return None, "A scatter word needs at least two cells."
+    return (hint[:match.start()].strip(), cells), None
 
 
 def normalize_crossword_text(text):
@@ -663,8 +680,6 @@ def validate_crossword(solution_text, clues_text):
     ):
         return None, None, "Fill every open square with a Latin or Greek letter; use # for blocked squares."
     entries = crossword_entries(solution)
-    if not entries:
-        return None, None, "Add at least one answer of two or more letters."
     try:
         clues = json.loads(clues_text)
     except (TypeError, json.JSONDecodeError):
@@ -672,7 +687,8 @@ def validate_crossword(solution_text, clues_text):
     if not isinstance(clues, dict):
         return None, None, "The clue data is invalid."
     expected_keys = {entry["key"] for entry in entries}
-    if set(clues) != expected_keys or any(
+    scatter_keys = {key for key in clues if isinstance(key, str) and SCATTER_KEY_RE.fullmatch(key)}
+    if set(clues) != expected_keys | scatter_keys or any(
             not isinstance(hint, str) for hint in clues.values()):
         return None, None, "The grid changed; check the generated clues and try saving again."
     stripped = {key: hint.strip() for key, hint in clues.items()}
@@ -681,6 +697,11 @@ def validate_crossword(solution_text, clues_text):
         return None, None, conn_error
     connected_targets = set(connections.values())
     normalized_clues = {}
+    covered = set()
+    for entry in entries:
+        start = entry["row"] * 15 + entry["col"]
+        step = 1 if entry["direction"] == "across" else 15
+        covered.update(start + step * i for i in range(entry["length"]))
     for key in expected_keys:
         hint = stripped[key]
         if key in connected_targets and not hint:
@@ -689,6 +710,24 @@ def validate_crossword(solution_text, clues_text):
         if not hint or len(hint) > 200:
             return None, None, "Provide a hint of at most 200 characters for every answer."
         normalized_clues[key] = hint
+    for key in scatter_keys:
+        hint = stripped[key]
+        if len(hint) > 2000:
+            return None, None, "Scatter clues and cell lists are too long."
+        parsed, error = parse_scatter_hint(hint, solution)
+        if error:
+            return None, None, error
+        if len(parsed[0]) > 200:
+            return None, None, "Scatter hints must be at most 200 characters."
+        if "~!conn" in parsed[0]:
+            return None, None, "Scatter hints cannot contain snake connections."
+        covered.update(parsed[1])
+        normalized_clues[key] = hint
+    active = {index for index, char in enumerate(solution) if char != "#"}
+    if not active:
+        return None, None, "Add letters to the grid before saving."
+    if covered != active:
+        return None, None, "Every open square must belong to an across, down, or scatter answer."
     return solution, normalized_clues, None
 
 
@@ -699,7 +738,7 @@ def validate_alternate_clues(raw, clues):
         return None, "The alternate clue data is invalid."
     if (not isinstance(alternate, dict) or set(alternate) - set(clues)
             or any(not isinstance(value, str) or len(value.strip()) > 200
-                   or CONN_TAG_RE.search(value) for value in alternate.values())):
+                   or CONN_TAG_RE.search(value) or "~!scat" in value for value in alternate.values())):
         return None, "Alternate clues must be at most 200 characters and cannot contain connection tags."
     return {key: value.strip() for key, value in alternate.items() if value.strip()}, None
 
@@ -1508,6 +1547,20 @@ def crossword_view(crossword):
             step = 1 if entry["direction"] == "across" else 15
             start = entry["row"] * 15 + entry["col"]
             connected_cells.update(start + step * i for i in range(entry["length"]))
+    scatter_keys = sorted(
+        (key for key in crossword["clues"] if SCATTER_KEY_RE.fullmatch(key)),
+        key=lambda key: int(key[2:]))
+    for number, key in enumerate(scatter_keys, 1):
+        parsed, error = parse_scatter_hint(crossword["clues"][key], crossword["solution"])
+        if error:
+            raise ValueError(f"Invalid scatter clue {key}: {error}")
+        hint, cells = parsed
+        entries.append({
+            "key": key, "direction": "scatter", "number": number,
+            "display_number": number, "row": cells[0] // 15, "col": cells[0] % 15,
+            "length": len(cells), "lengths": str(len(cells)), "cells": cells,
+            "hint": render_hint(hint), "hidden": False, "previous": None, "next": None,
+        })
     return entries, connected_cells
 
 

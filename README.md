@@ -77,6 +77,12 @@ A small multi-user blog built with Flask and SQLite.
   chains: enter a `~!conn` tag in a connected answer's optional clue to continue
   it. Each target has at most one incoming connection; cycles are not allowed.
   A snake clue's length counts each shared grid cell only once.
+  Snake segments may be across or down in any order. Scatter hints are separate:
+  add a hint ending in `~!scat(1,1)(4,3)(2,7)`, using ordered,
+  1-based row,column pairs of distinct open cells. Scatter cells may overlap
+  other answers or be isolated from them and are shown in a different color.
+  Click a scatter hint to follow its cells in order. At a shared cell, click it
+  again or press Space to switch between its across, down, and scatter answers.
   Authors can select an existing post as an optional hint. Players can open it
   from the puzzle, and it becomes the related post when the puzzle is archived.
 - Wild Card Boknections: an admin-togglable monthly game on the Games page. Drag

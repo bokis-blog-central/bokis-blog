@@ -1,3 +1,5 @@
+        {% set scatter_cells = [] %}
+        {% for clue in crossword_entries if clue.direction == 'scatter' %}{% set _ = scatter_cells.extend(clue.cells) %}{% endfor %}
         <div class="crossword-layout">
           <div class="crossword-grid" role="group" aria-label="Weekly Bokword crossword grid">
             {% for index in range(225) %}
@@ -7,9 +9,10 @@
                 {% set starts = crossword_entries
                   |selectattr('row', 'equalto', row)
                   |selectattr('col', 'equalto', col)
+                  |rejectattr('direction', 'equalto', 'scatter')
                   |rejectattr('hidden')
                   |list %}
-                <label class="crossword-square{% if crossword_completed %} is-revealed{% endif %}{% if index in crossword_connected_cells %} is-connected{% endif %}"
+                <label class="crossword-square{% if crossword_completed %} is-revealed{% endif %}{% if index in crossword_connected_cells %} is-connected{% endif %}{% if index in scatter_cells %} is-scatter{% endif %}"
                        aria-label="Row {{ row + 1 }}, column {{ col + 1 }}"
                        data-crossword-square="{{ index }}"
                        data-row="{{ row + 1 }}" data-col="{{ col + 1 }}"
@@ -31,7 +34,8 @@
             {% endfor %}
           </div>
           <div class="crossword-clues">
-            {% for direction in ['across', 'down'] %}
+            {% for direction in ['across', 'down', 'scatter'] %}
+              {% if direction != 'scatter' or scatter_cells %}
               <section>
                 <h3>{{ direction|capitalize }}</h3>
                 <ol>
@@ -39,6 +43,7 @@
                     <li data-crossword-entry data-direction="{{ clue.direction }}"
                         data-row="{{ clue.row }}" data-col="{{ clue.col }}"
                         data-length="{{ clue.length }}"
+                        {% if clue.direction == 'scatter' %}data-cells="{{ clue.cells|join(',') }}"{% endif %}
                         {% if clue.previous %}data-previous="{{ clue.previous }}"{% endif %}
                         {% if clue.next %}data-next="{{ clue.next }}"{% endif %}
                         data-key="{{ clue.key }}"
@@ -50,6 +55,7 @@
                   {% endfor %}
                 </ol>
               </section>
+              {% endif %}
             {% endfor %}
           </div>
         </div>

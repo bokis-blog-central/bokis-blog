@@ -270,7 +270,9 @@ function initializeAdminCrosswordForm(form) {
   const alternateInput = form.querySelector("[data-crossword-alternate-clues]");
   const acrossContainer = form.querySelector("[data-admin-across-clues]");
   const downContainer = form.querySelector("[data-admin-down-clues]");
-  if (cells.length !== 225 || !gridInput || !cluesInput || !alternateInput || !acrossContainer || !downContainer) return;
+  const scatterContainer = form.querySelector("[data-admin-scatter-clues]");
+  const addScatter = form.querySelector("[data-add-scatter]");
+  if (cells.length !== 225 || !gridInput || !cluesInput || !alternateInput || !acrossContainer || !downContainer || !scatterContainer || !addScatter) return;
 
   let clues = {};
   let alternateClues = {};
@@ -280,6 +282,45 @@ function initializeAdminCrosswordForm(form) {
   } catch {
     clues = {};
   }
+  const scatterKeys = Object.keys(clues).filter((key) => /^S-[1-9]\d*$/.test(key))
+    .sort((a, b) => Number(a.slice(2)) - Number(b.slice(2)));
+  let nextScatterId = Math.max(0, ...scatterKeys.map((key) => Number(key.slice(2)))) + 1;
+  const numberScatterHints = () => {
+    scatterContainer.querySelectorAll("[data-scatter-row]").forEach((row, index) => {
+      row.querySelector("[data-scatter-number]").textContent = `${index + 1}. `;
+      row.querySelector("[data-crossword-scatter]").setAttribute("aria-label", `Scatter hint ${index + 1}`);
+      row.querySelector("button").setAttribute("aria-label", `Remove scatter hint ${index + 1}`);
+    });
+  };
+  const addScatterHint = (key, value) => {
+    const row = document.createElement("div");
+    row.className = "crossword-clue-field";
+    row.dataset.scatterRow = "";
+    const label = document.createElement("label");
+    const number = document.createElement("span");
+    number.dataset.scatterNumber = "";
+    const input = document.createElement("input");
+    input.type = "text";
+    input.required = true;
+    input.maxLength = 2000;
+    input.placeholder = "Scatter hint and ~!scat cells";
+    input.value = value;
+    input.dataset.crosswordScatter = key;
+    label.append(number, input);
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "button secondary";
+    remove.textContent = "Remove";
+    remove.addEventListener("click", () => {
+      row.remove();
+      numberScatterHints();
+      applyConnections(crosswordEntryList(currentGrid()));
+    });
+    row.append(label, remove);
+    scatterContainer.append(row);
+    numberScatterHints();
+    return input;
+  };
 
   const currentGrid = () => cells
     .map((cell) => normalizeCrosswordCell(cell.value) || " ")
@@ -335,6 +376,17 @@ function initializeAdminCrosswordForm(form) {
     });
     form.querySelectorAll("[data-admin-crossword-number]").forEach((number) => number.remove());
     cells.forEach((cell) => cell.classList.remove("is-connected"));
+    cells.forEach((cell) => cell.classList.remove("is-scatter"));
+    scatterContainer.querySelectorAll("[data-crossword-scatter]").forEach((input) => {
+      for (const match of input.value.matchAll(/~!scat((?:\(\d+,\d+\))+)/g)) {
+        for (const cell of match[1].matchAll(/\((\d+),(\d+)\)/g)) {
+          const row = Number(cell[1]), col = Number(cell[2]);
+          if (row >= 1 && row <= 15 && col >= 1 && col <= 15) {
+            cells[(row - 1) * 15 + col - 1].classList.add("is-scatter");
+          }
+        }
+      }
+    });
     const startNumbers = new Map();
     entries.forEach((entry) => {
       const code = `${entry.direction === "across" ? "A" : "D"}${entry.number}`;
@@ -377,7 +429,7 @@ function initializeAdminCrosswordForm(form) {
     });
   });
   form.addEventListener("input", (event) => {
-    if (event.target.matches?.("[data-crossword-clue]")) {
+    if (event.target.matches?.("[data-crossword-clue], [data-crossword-scatter]")) {
       applyConnections(crosswordEntryList(currentGrid()));
     }
   });
@@ -386,6 +438,9 @@ function initializeAdminCrosswordForm(form) {
       Array.from(form.querySelectorAll("[data-crossword-clue]"))
         .map((input) => [input.dataset.crosswordClue, input.closest("label").hidden ? "" : input.value]),
     );
+    scatterContainer.querySelectorAll("[data-crossword-scatter]").forEach((input) => {
+      hints[input.dataset.crosswordScatter] = input.value.trim();
+    });
     cluesInput.value = JSON.stringify(hints);
     alternateInput.value = JSON.stringify(Object.fromEntries(
       Object.entries(alternateClues).filter(([key]) => Object.prototype.hasOwnProperty.call(hints, key)),
@@ -394,6 +449,10 @@ function initializeAdminCrosswordForm(form) {
     gridInput.value = Array.from({ length: 15 }, (_, row) =>
       grid.slice(row * 15, (row + 1) * 15),
     ).join("\n");
+  });
+  scatterKeys.forEach((key) => addScatterHint(key, clues[key]));
+  addScatter.addEventListener("click", () => {
+    addScatterHint(`S-${nextScatterId++}`, "").focus();
   });
   updateGrid();
 
@@ -501,11 +560,14 @@ function initializeCrosswordSolver() {
     }
   });
 
-  // Typing direction: stays on "across" or "down" until the solver changes it
-  // (click the active cell again, press Space, or click a clue).
+  // Click the active cell again, press Space, or click a clue to change words.
   const cellByIndex = new Map(cells.map((cell) => [Number(cell.dataset.crosswordCell), cell]));
   const GRID_SIZE = 15;
   let direction = "across";
+  let scatterPath = null;
+  const scatterPaths = new Map(clueEntries
+    .filter((entry) => entry.dataset.direction === "scatter")
+    .map((entry) => [entry, entry.dataset.cells.split(",").map(Number)]));
 
   // Neighbouring cell in a direction (step = 1 forward, -1 back); null at a
   // block or the grid edge, so typing never jumps out of the current word.
@@ -540,6 +602,12 @@ function initializeCrosswordSolver() {
   // Next/previous cell in typing order. Past the end of a word that owns a
   // connection, typing continues into the connected word (and back again).
   const advance = (index, step) => {
+    if (scatterPath) {
+      const position = scatterPath.indexOf(index);
+      const target = scatterPath[position + step];
+      return position >= 0 && target !== undefined
+        ? { cell: cellByIndex.get(target), dir: direction } : null;
+    }
     const inside = neighbour(index, direction, step);
     if (inside) return { cell: inside, dir: direction };
     const entry = entryAt(wordIndexes(index)[0], direction);
@@ -563,6 +631,10 @@ function initializeCrosswordSolver() {
     if (index === null) return;
     const mark = (i) => cellByIndex.get(i)
       ?.closest(".crossword-square")?.classList.add("is-active-word");
+    if (scatterPath) {
+      scatterPath.forEach(mark);
+      return;
+    }
     const indexes = wordIndexes(index);
     indexes.forEach(mark);
     let entry = entryAt(indexes[0], direction);
@@ -579,8 +651,32 @@ function initializeCrosswordSolver() {
   };
 
   const setDirection = (dir, index) => {
+    scatterPath = null;
     direction = dir;
     highlightWord(index ?? null);
+  };
+  const chooseAvailableWord = (index) => {
+    if (scatterPath?.includes(index)) return;
+    scatterPath = null;
+    if (inWord(index, direction)) return;
+    if (inWord(index, otherDirection())) {
+      direction = otherDirection();
+      return;
+    }
+    scatterPath = Array.from(scatterPaths.values()).find((path) => path.includes(index)) ?? null;
+  };
+  const cycleWord = (index) => {
+    const choices = ["across", "down"].filter((dir) => inWord(index, dir));
+    choices.push(...Array.from(scatterPaths.values()).filter((path) => path.includes(index)));
+    if (choices.length < 2) return false;
+    const current = scatterPath ?? direction;
+    const next = choices[(choices.indexOf(current) + 1) % choices.length];
+    if (typeof next === "string") setDirection(next, index);
+    else {
+      scatterPath = next;
+      highlightWord(index);
+    }
+    return true;
   };
 
   cells.forEach((cell) => {
@@ -590,11 +686,8 @@ function initializeCrosswordSolver() {
     cell.addEventListener("mousedown", () => {
       wasFocusedOnPress = document.activeElement === cell;
     });
-    // Clicking the cell you are already on switches across <-> down.
     cell.addEventListener("click", () => {
-      if (wasFocusedOnPress && inWord(index, otherDirection())) {
-        setDirection(otherDirection(), index);
-      }
+      if (wasFocusedOnPress) cycleWord(index);
       wasFocusedOnPress = false;
       // A click drops the caret, which would block typing over a filled square.
       // Only if focus is still here: typing may already have moved on.
@@ -603,19 +696,15 @@ function initializeCrosswordSolver() {
       }, 0);
     });
     cell.addEventListener("focus", () => {
-      // Keep the current direction unless this cell has no word that way.
-      if (!inWord(index, direction) && inWord(index, otherDirection())) {
-        direction = otherDirection();
-      }
+      chooseAvailableWord(index);
       highlightWord(index);
       cell.select();
     });
     cell.addEventListener("blur", () => highlightWord(null));
 
     cell.addEventListener("keydown", (event) => {
-      if (event.key === " " && inWord(index, otherDirection())) {
+      if (event.key === " " && cycleWord(index)) {
         event.preventDefault();
-        setDirection(otherDirection(), index);
       } else if (event.key === "Backspace" && !cell.value) {
         const previous = advance(index, -1);
         if (previous) {
@@ -642,6 +731,15 @@ function initializeCrosswordSolver() {
   // Clicking a clue selects that word: right direction, first empty square.
   document.querySelectorAll("[data-crossword-entry]").forEach((entry) => {
     entry.addEventListener("click", () => {
+      if (entry.dataset.direction === "scatter") {
+        scatterPath = scatterPaths.get(entry);
+        const word = scatterPath.map((index) => cellByIndex.get(index)).filter(Boolean);
+        const target = word.find((cell) => !cell.value) ?? word[0];
+        target?.focus();
+        highlightWord(target ? Number(target.dataset.crosswordCell) : null);
+        return;
+      }
+      scatterPath = null;
       // data-row / data-col on clues are 0-based (unlike the squares' labels).
       const startIndex = Number(entry.dataset.row) * GRID_SIZE + Number(entry.dataset.col);
       const dir = entry.dataset.direction;
