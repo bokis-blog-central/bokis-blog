@@ -69,7 +69,8 @@ A small multi-user blog built with Flask and SQLite.
   bottom and Down clues left to right, with separate numbering for each direction.
   Resetting the crossword saves an all-blocked grid, unpublishes the puzzle, and
   clears solver stars and saved answers. Editing clues or grid cells preserves
-  saved answers, including answers in temporarily blocked cells.
+  unfinished answers, including answers in temporarily blocked cells. Completed
+  players stay solved and see the updated solution until the crossword is cleared.
   Crossword solvers earn a star by their username
   until the puzzle is reset, and each earned star adds to their
   cumulative Bokword victories on their profile. Crossword answers accept Latin

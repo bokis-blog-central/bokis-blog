@@ -539,7 +539,13 @@ function initializeCrosswordSolver() {
           version: board.dataset.version ?? "",
         }),
       });
-      if (!response.ok) throw new Error("Could not save your answers.");
+      if (!response.ok) {
+        if (response.status === 409) {
+          const result = await response.json();
+          throw new Error(result.error || "Could not save your answers.");
+        }
+        throw new Error(`Could not save your answers (${response.status}).`);
+      }
     });
     pendingSave.catch((error) => {
       const status = document.querySelector("[data-crossword-status]");
@@ -781,7 +787,13 @@ function initializeCrosswordSolver() {
         credentials: "same-origin",
         body: new URLSearchParams(new FormData(form)),
       });
-      if (!response.ok) throw new Error(`Could not check the puzzle (${response.status}).`);
+      if (!response.ok) {
+        if (response.status === 409) {
+          const error = await response.json();
+          throw new Error(error.error || "Could not check the puzzle.");
+        }
+        throw new Error(`Could not check the puzzle (${response.status}).`);
+      }
       const result = await response.json();
       if (result.solved) {
         if (board?.dataset.practice) {

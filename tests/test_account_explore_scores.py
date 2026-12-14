@@ -1587,12 +1587,24 @@ class AccountExploreScoresTests(unittest.TestCase):
         publish("AB#", "Revised")
         self.assertEqual(self.execute("SELECT version FROM crossword_state"), [(1,)])
         self.assertIn('"2": "C"', first.get("/games").get_data(as_text=True))
-        self.assertIn('"2": "C"', second.get("/games").get_data(as_text=True))
         revised = "AB" + "#" * 223
+        self.assertEqual(self.execute(
+            "SELECT guess FROM crossword_completions WHERE user_id = ?", (solver,)), [(revised,)])
+        page = second.get("/games").get_data(as_text=True)
+        self.assertIn("Puzzle solved!!", page)
+        self.assertNotIn("Check answers", page)
+        self.assertNotIn("data-crossword-cell=", page)
         response = second.post("/crossword/solve", data={"csrf_token": "test-csrf",
                                "version": "1", "guess": revised}, headers={"Accept": "application/json"})
-        self.assertTrue(response.json["solved"])
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("already solved", response.json["error"])
+        self.assertEqual(self.post(second, "/crossword/progress", version="1", answers='{"0":"Z"}').status_code, 409)
         self.assertEqual(self.execute("SELECT bokword_victories FROM users WHERE id = ?", (solver,)), [(1,)])
+        self.post(self.client, "/admin/crossword/archive")
+        archived = second.get("/bokword-archive/1").get_data(as_text=True)
+        self.assertIn("Archive victory earned", archived)
+        self.assertIn("Solved!", archived)
+        self.assertNotIn("Check answers", archived)
         self.post(first, "/crossword/progress", version="1", answers=json.dumps({"0": "A"}))
         stored = json.loads(self.execute("SELECT answers FROM crossword_progress WHERE user_id = ?", (player,))[0][0])
         self.assertEqual(stored, {"0": "A", "2": "C"})
@@ -1608,8 +1620,10 @@ class AccountExploreScoresTests(unittest.TestCase):
         publish("ABC", "New")
         self.assertEqual(self.post(first, "/crossword/progress", version="1", answers='{"0":"A"}').status_code, 409)
         self.assertEqual(self.post(second, "/crossword/solve", version="1", guess=guess).status_code, 409)
+        self.assertEqual(self.post(second, "/crossword/solve", version="2", guess=guess).status_code, 302)
+        self.assertEqual(self.execute("SELECT bokword_victories FROM users WHERE id = ?", (solver,)), [(2,)])
 
-    def test_crossword_edit_preserves_legacy_completed_guess(self):
+    def test_crossword_edit_preserves_legacy_completion_and_reveals_changed_solution(self):
         solver = self.add_user("LegacySolver", word=1)
         grid = "\n".join(["ABC" + "#" * 12] + ["#" * 15] * 14)
         self.post(self.client, "/admin/crossword", grid=grid, clues='{"A-0-0":"Clue"}')
@@ -1619,8 +1633,29 @@ class AccountExploreScoresTests(unittest.TestCase):
         client = self.blog.app.test_client()
         self.login(client, solver)
         page = client.get("/games").get_data(as_text=True)
-        self.assertIn('"2": "C"', page)
-        self.assertIn("Check answers", page)
+        self.assertIn("Puzzle solved!!", page)
+        self.assertNotIn("Check answers", page)
+        self.assertRegex(page, r'data-crossword-square="2"[\s\S]*?<span aria-hidden="true">D</span>')
+        self.assertEqual(self.execute(
+            "SELECT guess FROM crossword_completions WHERE user_id = ?", (solver,)), [("ABD" + "#" * 222,)])
+
+    def test_crossword_existing_mismatched_completion_stays_solved_and_archives(self):
+        solver = self.add_user("PreviouslySolved", word=1)
+        grid = "\n".join(["ABD" + "#" * 12] + ["#" * 15] * 14)
+        self.post(self.client, "/admin/crossword", grid=grid, clues='{"A-0-0":"Clue"}')
+        self.execute("INSERT INTO crossword_completions (user_id, puzzle_version, guess) VALUES (?, 1, ?)",
+                     (solver, "ABC" + "#" * 222))
+        client = self.blog.app.test_client()
+        self.login(client, solver)
+        page = client.get("/games").get_data(as_text=True)
+        self.assertIn("Puzzle solved!!", page)
+        self.assertNotIn("Check answers", page)
+        self.assertRegex(page, r'data-crossword-square="2"[\s\S]*?<span aria-hidden="true">D</span>')
+        self.post(self.client, "/admin/crossword/archive")
+        page = client.get("/bokword-archive/1").get_data(as_text=True)
+        self.assertIn("Solved!", page)
+        self.assertIn("Archive victory earned", page)
+        self.assertRegex(page, r'data-crossword-square="2"[\s\S]*?<span aria-hidden="true">D</span>')
 
     def test_hidden_bok_players_choose_available_hint_independently(self):
         player = self.add_user("Player")

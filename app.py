@@ -662,6 +662,12 @@ def crossword_match_key(text):
     return text.translate(_LOOKALIKE_TO_GREEK)
 
 
+def completed_crossword_answer(guess, solution):
+    if guess and len(guess) == 225 and crossword_match_key(guess) == crossword_match_key(solution):
+        return guess
+    return solution
+
+
 def validate_crossword(solution_text, clues_text):
     rows = [
         normalize_crossword_text(row)
@@ -1626,10 +1632,9 @@ def games():
             "WHERE user_id = ? AND puzzle_version = ?",
             (g.user["id"], crossword["version"])).fetchone()
         guess = completion["guess"] if completion else None
-        crossword_completed = bool(completion and (not guess or (
-            len(guess) == 225 and crossword_match_key(guess) == crossword_match_key(crossword["solution"]))))
+        crossword_completed = completion is not None
         if crossword_completed:
-            crossword_answers = guess or crossword["solution"]
+            crossword_answers = completed_crossword_answer(guess, crossword["solution"])
         else:
             progress = db().execute(
                 "SELECT answers FROM crossword_progress "
@@ -1637,8 +1642,6 @@ def games():
                 (g.user["id"], crossword["version"])).fetchone()
             if progress:
                 crossword_saved = json.loads(progress["answers"])
-            elif guess:
-                crossword_saved = {str(i): char for i, char in enumerate(guess) if char != "#"}
         crossword_entries_list, connected_cells = crossword_view(crossword)
 
     boknections = None
@@ -2966,18 +2969,10 @@ def admin_save_crossword():
         notify_everyone("A new Bokword puzzle is available.", url_for("games") + "#bokword")
     elif (state["solution"] != solution or state["clues"] != serialized_clues
           or state["alternate_clues"] != serialized_alternate or state["post_id"] != post_id):
-        for completion in db().execute(
-                "SELECT user_id, guess FROM crossword_completions WHERE puzzle_version = ?",
-                (state["version"],)).fetchall():
-            saved_guess = completion["guess"] or state["solution"]
-            answers = {str(i): char for i, char in enumerate(saved_guess) if char != "#"}
+        if state["solution"] != solution:
             db().execute(
-                "INSERT OR IGNORE INTO crossword_progress (user_id, puzzle_version, answers) VALUES (?, ?, ?)",
-                (completion["user_id"], state["version"], json.dumps(answers, ensure_ascii=False)))
-            if not completion["guess"]:
-                db().execute(
-                    "UPDATE crossword_completions SET guess = ? WHERE user_id = ? AND puzzle_version = ?",
-                    (saved_guess, completion["user_id"], state["version"]))
+                "UPDATE crossword_completions SET guess = ? WHERE puzzle_version = ?",
+                (solution, state["version"]))
         db().execute(
             "UPDATE crossword_state SET solution = ?, clues = ?, alternate_clues = ?, post_id = ?, "
             "updated_at = datetime('now') WHERE id = 1",
@@ -3090,6 +3085,9 @@ def save_crossword_progress():
         abort(404)
     if request.form.get("version", type=int) != crossword["version"]:
         return jsonify(error="The Bokword was reset; reload the page."), 409
+    if db().execute("SELECT 1 FROM crossword_completions WHERE user_id = ? AND puzzle_version = ?",
+                    (g.user["id"], crossword["version"])).fetchone():
+        return jsonify(error="You already solved this Bokword; reload the page."), 409
     try:
         raw = json.loads(request.form.get("answers", "{}"))
         displayed = json.loads(request.form.get("displayed", "null"))
@@ -3133,6 +3131,9 @@ def solve_crossword():
         abort(404)
     if request.form.get("version", type=int) != crossword["version"]:
         return jsonify(error="The Bokword was reset; reload the page."), 409
+    if db().execute("SELECT 1 FROM crossword_completions WHERE user_id = ? AND puzzle_version = ?",
+                    (g.user["id"], crossword["version"])).fetchone():
+        return jsonify(error="You already solved this Bokword; reload the page."), 409
     guess = normalize_crossword_text(request.form.get("guess", ""))
     solved = len(guess) == 225 and (
         crossword_match_key(guess) == crossword_match_key(crossword["solution"]))
@@ -3534,15 +3535,14 @@ def copy_bokword_progress(crossword, entry_id):
         (crossword["version"],) * 4).fetchall()
     for row in rows:
         guess = row["guess"]
-        solved = row["completed_user"] is not None and (not guess or (
-            len(guess) == 225 and crossword_match_key(guess) == crossword_match_key(crossword["solution"])))
+        solved = row["completed_user"] is not None
         state = {}
         if row["answers"]:
             state["answers"] = json.loads(row["answers"])
         elif guess:
             state["answers"] = {str(i): char for i, char in enumerate(guess) if char != "#"}
         if solved:
-            state.update(solved=True, guess=guess or crossword["solution"])
+            state.update(solved=True, guess=completed_crossword_answer(guess, crossword["solution"]))
         copy_archive_progress(row["user_id"], "bokword", entry_id, state, solved)
 
 
