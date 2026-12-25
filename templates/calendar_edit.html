@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% block title %}{{ 'Edit' if entry else 'Add' }} calendar entry | {% endblock %}
+{% block extra_head %}{% include "_post_fonts.html" %}{% endblock %}
+{% block content %}
+<div class="wrap page narrow post-form-page">
+  <p><a href="{{ url_for('calendar_day', day=day) }}">&larr; Back to {{ day }}</a></p>
+  <h1 class="page-title">{{ 'Edit' if entry else 'Add' }} calendar entry</h1>
+  {% if errors %}<div class="flashes" role="alert">{% for error in errors %}<p class="flash flash-error">{{ error }}</p>{% endfor %}</div>{% endif %}
+  <form method="post" class="stack">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <div class="field-group">
+      <label for="title">Title</label>
+      <input id="title" name="title" type="text" maxlength="120" value="{{ title }}" required>
+    </div>
+    <div class="field-group">
+      <label for="body" id="post-label">Body</label>
+      {% set format_target = 'body' %}{% set format_all = true %}{% include "_format_toolbar.html" %}
+      <div class="post-format-options">
+        <div class="post-format-option">
+          <label for="post-font">Font</label>
+          <select id="post-font" data-post-font>
+            <option value="default">Default (Literata)</option>
+            {% for font in post_fonts %}<option value="{{ font.id }}">{{ font.label }}</option>{% endfor %}
+          </select>
+          <button type="button" class="button secondary" data-apply-post-font>Apply font</button>
+        </div>
+        <div class="post-format-option">
+          <label for="post-size">Text size (px)</label>
+          <input id="post-size" type="number" min="8" max="72" step="1" value="16" data-post-size>
+          <button type="button" class="button secondary" data-apply-post-size>Apply size</button>
+        </div>
+      </div>
+      <p class="help" role="status" data-post-font-status></p>
+      <textarea id="body" name="body" rows="16" maxlength="20000" required aria-describedby="body-help">{{ body }}</textarea>
+      <div id="post-editor" class="post-editor" contenteditable="true" role="textbox" aria-multiline="true" aria-required="true" aria-labelledby="post-label" aria-describedby="body-help" data-post-editor hidden>{{ body|formatted_editor }}</div>
+      <p class="help" id="body-help">Leave a blank line between paragraphs. Select text to apply formatting, fonts, or size.</p>
+    </div>
+    <button class="button" type="submit">Save entry</button>
+  </form>
+</div>
+{% endblock %}

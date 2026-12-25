@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% block title %}Boki's calendar | {% endblock %}
+{% block content %}
+<div class="wrap page calendar-page">
+  <h1 class="page-title">Boki's calendar</h1>
+  <section class="calendar-today" aria-labelledby="calendar-today-title">
+    <h2 id="calendar-today-title">Today <small>{{ today }}</small></h2>
+    {% if today_entries %}
+      <ul class="calendar-today-events">
+        {% for entry in today_entries %}<li><a href="{{ url_for('calendar_day', day=today, _anchor='entry-' ~ entry.id) }}">{{ entry.title }}</a></li>{% endfor %}
+      </ul>
+    {% else %}<p>No events today.</p>{% endif %}
+  </section>
+  <nav class="calendar-navigation" aria-label="Calendar months">
+    {% if previous %}<a class="button secondary" href="{{ url_for('calendar_page', month=previous) }}">Previous month</a>{% endif %}
+    <h2>{{ month.strftime('%B %Y') }}</h2>
+    {% if following %}<a class="button secondary" href="{{ url_for('calendar_page', month=following) }}">Next month</a>{% endif %}
+  </nav>
+  <div class="calendar-scroll">
+    <table class="calendar-grid">
+      <thead><tr>{% for name in ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'] %}<th scope="col" aria-label="{{ name }}"><span class="calendar-weekday-full" aria-hidden="true">{{ name }}</span><span class="calendar-weekday-short" aria-hidden="true">{{ name[:3] }}</span></th>{% endfor %}</tr></thead>
+      <tbody>
+        {% for week in weeks %}<tr>
+          {% for day in week %}
+            <td{% if day and day.date == today %} class="is-today"{% endif %}>{% if day %}
+              <a class="calendar-day-number" href="{{ url_for('calendar_day', day=day.date) }}" {% if day.date == today %}aria-current="date" {% endif %}aria-label="{{ day.date }}{% if day.entries %}, {{ day.entries|length }} {{ 'event' if day.entries|length == 1 else 'events' }}{% endif %}">{{ day.number }}{% if day.entries %}<span class="calendar-event-marker" aria-hidden="true"></span>{% endif %}</a>
+              {% if day.entries %}<ul class="calendar-events">{% for entry in day.entries %}<li><a href="{{ url_for('calendar_day', day=day.date, _anchor='entry-' ~ entry.id) }}">{{ entry.title }}</a></li>{% endfor %}</ul>{% endif %}
+            {% endif %}</td>
+          {% endfor %}
+        </tr>{% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}

@@ -4,6 +4,7 @@ Run it with:   flask --app app run
 Full setup steps are in README.md.
 """
 import json
+import calendar
 import hashlib
 import hmac
 import os
@@ -108,6 +109,20 @@ CREATE TABLE IF NOT EXISTS posts (
 );
 CREATE INDEX IF NOT EXISTS posts_created ON posts(created_at);
 CREATE INDEX IF NOT EXISTS posts_user ON posts(user_id, created_at);
+
+CREATE TABLE IF NOT EXISTS calendar_access (
+    user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS calendar_entries (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    day TEXT NOT NULL,
+    title TEXT NOT NULL,
+    body TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT
+);
+CREATE INDEX IF NOT EXISTS calendar_entries_day ON calendar_entries(day, id);
 
 CREATE TABLE IF NOT EXISTS post_drafts (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1108,6 +1123,7 @@ def load_user_and_check_csrf():
     if user_id:
         g.user = db().execute(
             """SELECT u.id, u.username, u.is_admin, u.password_hash, u.session_nonce,
+                      EXISTS(SELECT 1 FROM calendar_access ca WHERE ca.user_id = u.id) AS calendar_access,
                       EXISTS(
                         SELECT 1 FROM crossword_completions c
                         JOIN crossword_state s ON s.id = 1
@@ -1477,6 +1493,16 @@ def admin_required(view):
     return wrapped
 
 
+def calendar_required(view):
+    @wraps(view)
+    @login_required
+    def wrapped(*args, **kwargs):
+        if not (g.user["is_admin"] or g.user["calendar_access"]):
+            abort(403, "You do not have access to the calendar.")
+        return view(*args, **kwargs)
+    return wrapped
+
+
 def game_author_required(game):
     """Allow admins and the guest author chosen for one game ('bokword' or 'boknections')."""
     def decorator(view):
@@ -1818,9 +1844,10 @@ def post(post_id):
 @app.get("/u/<username>")
 def profile(username):
     user = db().execute(
-        """SELECT u.id, u.username, u.created_at, u.bio, u.avatar,
+        """SELECT u.id, u.username, u.is_admin, u.created_at, u.bio, u.avatar,
                   u.avatar_position_x, u.avatar_position_y, u.profile_bg, u.profile_text,
                   u.bokword_victories, u.boknections_victories, u.bokopsaraki_victories,
+                  EXISTS(SELECT 1 FROM calendar_access ca WHERE ca.user_id = u.id) AS calendar_access,
                   (SELECT COUNT(*) FROM follows f WHERE f.followed_id = u.id) AS follower_count,
                   EXISTS(
                     SELECT 1 FROM crossword_completions c
@@ -1842,6 +1869,121 @@ def profile(username):
     return render_template("profile.html", profile_user=user, posts=posts,
                            total=total, total_likes=total_likes, page=page, pages=pages,
                            coward=COWARD_USERNAME, following=following)
+
+
+@app.post("/u/<username>/calendar-access")
+@admin_required
+def toggle_calendar_access(username):
+    user = db().execute("SELECT id, username, is_admin FROM users WHERE username = ?", (username,)).fetchone()
+    if user is None:
+        abort(404)
+    if user["is_admin"] or user["username"].casefold() == COWARD_USERNAME.casefold():
+        abort(400, "Calendar access cannot be changed for this account.")
+    if db().execute("SELECT 1 FROM calendar_access WHERE user_id = ?", (user["id"],)).fetchone():
+        db().execute("DELETE FROM calendar_access WHERE user_id = ?", (user["id"],))
+        flash("Calendar access removed.", "ok")
+    else:
+        db().execute("INSERT INTO calendar_access (user_id) VALUES (?)", (user["id"],))
+        flash("Calendar access granted.", "ok")
+    db().commit()
+    return redirect(url_for("profile", username=user["username"]))
+
+
+@app.get("/calendar")
+@calendar_required
+def calendar_page():
+    now = datetime.now()
+    today = now.strftime("%Y-%m-%d")
+    month = request.args.get("month")
+    if month is None:
+        month = now.strftime("%Y-%m")
+    if not re.fullmatch(r"\d{4}-\d{2}", month):
+        abort(400, "Choose a valid calendar month.")
+    try:
+        current = datetime.strptime(month + "-01", "%Y-%m-%d")
+    except ValueError:
+        abort(400, "Choose a valid calendar month.")
+    year, number = current.year, current.month
+    previous = f"{year - 1:04d}-12" if number == 1 and year > 1 else (
+        f"{year:04d}-{number - 1:02d}" if number > 1 else None)
+    following = f"{year + 1:04d}-01" if number == 12 and year < 9999 else (
+        f"{year:04d}-{number + 1:02d}" if number < 12 else None)
+    entries = db().execute(
+        "SELECT id, day, title FROM calendar_entries "
+        "WHERE (day >= ? AND day <= ?) OR day = ? ORDER BY day, id",
+        (month + "-01", month + "-31", today)).fetchall()
+    by_day = {}
+    for entry in entries:
+        by_day.setdefault(entry["day"], []).append(entry)
+    weeks = [[{"date": f"{month}-{day:02d}", "number": day,
+               "entries": by_day.get(f"{month}-{day:02d}", [])} if day else None for day in week]
+             for week in calendar.monthcalendar(year, number)]
+    return render_template("calendar.html", month=current, weeks=weeks, previous=previous, following=following,
+                           today=today, today_entries=by_day.get(today, []))
+
+
+def calendar_day_or_404(day):
+    if not valid_date(day):
+        abort(404)
+    return day
+
+
+@app.get("/calendar/day/<day>")
+@calendar_required
+def calendar_day(day):
+    calendar_day_or_404(day)
+    entries = db().execute(
+        "SELECT e.*, u.username FROM calendar_entries e JOIN users u ON u.id = e.user_id "
+        "WHERE e.day = ? ORDER BY e.id", (day,)).fetchall()
+    return render_template("calendar_day.html", day=day, entries=entries)
+
+
+def calendar_entry_or_404(entry_id):
+    entry = db().execute("SELECT * FROM calendar_entries WHERE id = ?", (entry_id,)).fetchone()
+    if entry is None:
+        abort(404)
+    if not (g.user["is_admin"] or entry["user_id"] == g.user["id"]):
+        abort(403, "You can only manage your own calendar entries.")
+    return entry
+
+
+@app.route("/calendar/day/<day>/new", methods=["GET", "POST"])
+@app.route("/calendar/entry/<int:entry_id>/edit", methods=["GET", "POST"])
+@calendar_required
+def calendar_edit(day=None, entry_id=None):
+    entry = calendar_entry_or_404(entry_id) if entry_id is not None else None
+    day = entry["day"] if entry else calendar_day_or_404(day)
+    title = request.form.get("title", "") if request.method == "POST" else (entry["title"] if entry else "")
+    body = request.form.get("body", "") if request.method == "POST" else (entry["body"] if entry else "")
+    errors = []
+    if request.method == "POST":
+        title, body = title.strip(), body.strip()
+        if not title or len(title) > 120:
+            errors.append("Enter a title of up to 120 characters.")
+        if not body or len(body) > 20000:
+            errors.append("Enter a body of up to 20,000 characters.")
+        if not errors:
+            if entry:
+                db().execute("UPDATE calendar_entries SET title = ?, body = ?, updated_at = datetime('now') "
+                             "WHERE id = ?", (title, body, entry_id))
+            else:
+                db().execute("INSERT INTO calendar_entries (user_id, day, title, body) VALUES (?, ?, ?, ?)",
+                             (g.user["id"], day, title, body))
+            db().commit()
+            flash("Calendar entry saved.", "ok")
+            return redirect(url_for("calendar_day", day=day))
+    return render_template("calendar_edit.html", day=day, entry=entry, title=title, body=body,
+                           errors=errors, post_fonts=available_post_fonts())
+
+
+@app.post("/calendar/entry/<int:entry_id>/delete")
+@calendar_required
+def calendar_delete(entry_id):
+    entry = calendar_entry_or_404(entry_id)
+    db().execute("DELETE FROM calendar_entries WHERE id = ?", (entry_id,))
+    db().commit()
+    flash("Calendar entry deleted.", "ok")
+    return redirect(url_for("calendar_day", day=entry["day"]))
 
 
 @app.post("/u/<username>/follow")
@@ -2516,6 +2658,9 @@ def remove_user_account(user_id, avatar):
         (placeholder_id, f"\n\nOriginally by {user['username']}", user_id))
     db().execute(
         "UPDATE comments SET user_id = ?, body = body || ? WHERE user_id = ?",
+        (placeholder_id, f"\n\nOriginally by {user['username']}", user_id))
+    db().execute(
+        "UPDATE calendar_entries SET user_id = ?, body = body || ? WHERE user_id = ?",
         (placeholder_id, f"\n\nOriginally by {user['username']}", user_id))
     db().execute(
         "DELETE FROM settings WHERE key IN ('guest_author_bokword', 'guest_author_boknections') "

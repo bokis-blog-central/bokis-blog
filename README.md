@@ -12,6 +12,12 @@ A small multi-user blog built with Flask and SQLite.
   in the last 7 days), the 4 most liked posts of the last 7 days, and the latest
   post by an admin, in that order. Post excerpts retain their text formatting.
 - Games page: Bokword, Boknections and Hidden Bok, plus a link to Scores.
+- Boki's calendar: admins can grant or remove calendar access on a user's profile.
+  Admins and granted users can view the calendar and add multiple formatted
+  entries per day. Today's date is highlighted, and its entry titles (using the
+  server's date) are shown above the calendar; on small screens,
+  dots mark days with entries. Users can edit or delete their own entries; admins
+  can manage all entries.
   Admin-controlled game visibility still applies.
 - Explore page: search posts (title, text, author) and users, or browse posts and
   users with independent pagination. Results appear side by side on larger screens

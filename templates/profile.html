@@ -21,6 +21,12 @@
       <p class="muted">{{ profile_user.bokword_victories }} Bokword {{ 'victory' if profile_user.bokword_victories == 1 else 'victories' }}. {{ profile_user.boknections_victories }} Boknections {{ 'victory' if profile_user.boknections_victories == 1 else 'victories' }}. {{ profile_user.bokopsaraki_victories }} Hidden Bok {{ 'victory' if profile_user.bokopsaraki_victories == 1 else 'victories' }}.</p>
       {% endif %}
       {% if profile_user.bio %}<p class="profile-bio">{{ profile_user.bio }}</p>{% endif %}
+      {% if g.user and g.user.is_admin and not profile_user.is_admin and profile_user.username != coward %}
+        <form method="post" action="{{ url_for('toggle_calendar_access', username=profile_user.username) }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <button class="button secondary" type="submit">{{ 'Remove calendar access' if profile_user.calendar_access else 'Grant calendar access' }}</button>
+        </form>
+      {% endif %}
       {% if g.user and g.user.id != profile_user.id and profile_user.username != coward %}
         <form method="post" action="{{ url_for('toggle_follow', username=profile_user.username) }}">
           <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">

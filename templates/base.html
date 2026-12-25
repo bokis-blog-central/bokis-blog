@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=Literata:ital,opsz,wght@0,7..72,400..700;1,7..72,400..700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="{{ url_for('static', filename='style.css', v='82') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css', v='85') }}">
   {% block extra_head %}{% endblock %}
 </head>
 <body>
@@ -27,6 +27,14 @@
             </svg>
             {% if unread_notifications %}<span class="notification-count" aria-hidden="true">{{ unread_notifications }}</span>{% endif %}
           </a>
+          {% if g.user.is_admin or g.user.calendar_access %}
+            <a class="calendar-icon" href="{{ url_for('calendar_page') }}" aria-label="Boki's calendar" title="Boki's calendar" {% if request.endpoint in ('calendar_page', 'calendar_day', 'calendar_edit') %}aria-current="page"{% endif %}>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+                <rect x="3" y="5" width="18" height="16" rx="2"></rect>
+                <path d="M7 3v4M17 3v4M3 10h18"></path>
+              </svg>
+            </a>
+          {% endif %}
           {% if g.user.is_admin %}
             <a class="admin-icon" href="{{ url_for('admin') }}" aria-label="Admin" title="Admin" {% if request.endpoint == 'admin' %}aria-current="page"{% endif %}>
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">

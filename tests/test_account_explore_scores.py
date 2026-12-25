@@ -7,6 +7,7 @@ import sqlite3
 import tempfile
 import unittest
 from contextlib import closing
+from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
 
@@ -70,6 +71,109 @@ class AccountExploreScoresTests(unittest.TestCase):
 
     def post(self, client, path, **data):
         return client.post(path, data={"csrf_token": "test-csrf", **data})
+
+    def test_calendar_access_grants_revocation_and_entry_ownership(self):
+        author = self.add_user("CalendarAuthor")
+        other = self.add_user("CalendarOther")
+        author_client = self.blog.app.test_client()
+        other_client = self.blog.app.test_client()
+        self.login(author_client, author)
+        self.login(other_client, other)
+        self.assertNotIn('aria-label="Boki&#39;s calendar"', author_client.get("/games").get_data(as_text=True))
+        self.assertEqual(author_client.get("/calendar").status_code, 403)
+        self.assertEqual(author_client.get("/calendar/day/2026-12-25").status_code, 403)
+        self.assertEqual(self.post(author_client, "/u/CalendarAuthor/calendar-access").status_code, 403)
+        self.assertIn("Grant calendar access", self.client.get("/u/CalendarAuthor").get_data(as_text=True))
+        self.assertNotIn("Grant calendar access", other_client.get("/u/CalendarAuthor").get_data(as_text=True))
+        self.post(self.client, "/u/CalendarAuthor/calendar-access")
+        self.post(self.client, "/u/CalendarOther/calendar-access")
+        self.assertIn("Remove calendar access", self.client.get("/u/CalendarAuthor").get_data(as_text=True))
+        self.assertIn('href="/calendar"', author_client.get("/games").get_data(as_text=True))
+        day_url = "/calendar/day/2026-12-25"
+        self.assertEqual(self.post(author_client, day_url + "/new", title="First",
+                                   body="[b]Secret body[/b] <script>").status_code, 302)
+        self.post(other_client, day_url + "/new", title="Second", body="Other body")
+        month = author_client.get("/calendar?month=2026-12").get_data(as_text=True)
+        self.assertIn("First", month)
+        self.assertIn("Second", month)
+        self.assertNotIn("Secret body", month)
+        page = author_client.get(day_url).get_data(as_text=True)
+        self.assertIn("<strong>Secret body</strong> &lt;script&gt;", page)
+        self.assertIn("Other body", page)
+        self.assertEqual(other_client.get("/calendar/entry/1/edit").status_code, 403)
+        self.assertEqual(self.post(other_client, "/calendar/entry/1/edit", title="No", body="No").status_code, 403)
+        self.assertEqual(self.post(other_client, "/calendar/entry/1/delete").status_code, 403)
+        self.assertEqual(self.post(author_client, "/calendar/entry/1/edit", title="Mine",
+                                   body="My edit").status_code, 302)
+        self.assertIn("My edit", other_client.get(day_url).get_data(as_text=True))
+        self.assertEqual(self.post(self.client, "/calendar/entry/1/edit", title="Revised",
+                                   body="[i]Updated[/i]").status_code, 302)
+        self.assertIn("<em>Updated</em>", author_client.get(day_url).get_data(as_text=True))
+        self.post(self.client, "/u/CalendarAuthor/calendar-access")
+        self.assertEqual(author_client.get("/calendar").status_code, 403)
+        self.assertEqual(self.post(author_client, "/calendar/entry/1/delete").status_code, 403)
+        self.assertIn("Revised", other_client.get(day_url).get_data(as_text=True))
+        self.assertEqual(self.post(self.client, "/calendar/entry/1/delete").status_code, 302)
+        self.assertNotIn("Revised", other_client.get(day_url).get_data(as_text=True))
+        self.assertIn("Second", other_client.get(day_url).get_data(as_text=True))
+
+    def test_calendar_dates_and_entry_validation(self):
+        self.assertEqual(self.client.get("/calendar?month=2026-13").status_code, 400)
+        self.assertEqual(self.client.get("/calendar?month=not-a-date").status_code, 400)
+        self.assertEqual(self.client.get("/calendar/day/2026-02-29").status_code, 404)
+        self.assertEqual(self.post(self.client, "/calendar/day/2026-02-29/new",
+                                   title="Bad", body="Bad").status_code, 404)
+        page = self.client.get("/calendar?month=2028-02").get_data(as_text=True)
+        self.assertIn("2028-02-29", page)
+        self.assertIn("month=2028-01", page)
+        self.assertIn("month=2028-03", page)
+        response = self.post(self.client, "/calendar/day/2028-02-29/new",
+                             title=" ", body="Body retained")
+        self.assertIn("Enter a title", response.get_data(as_text=True))
+        self.assertIn("Body retained", response.get_data(as_text=True))
+        self.assertEqual(self.execute("SELECT COUNT(*) FROM calendar_entries"), [(0,)])
+        self.post(self.client, "/calendar/day/2028-02-29/new", title="T" * 121, body="Body")
+        self.post(self.client, "/calendar/day/2028-02-29/new", title="Title", body="X" * 20001)
+        self.assertEqual(self.execute("SELECT COUNT(*) FROM calendar_entries"), [(0,)])
+        guest = self.blog.app.test_client()
+        self.assertEqual(guest.get("/calendar").status_code, 302)
+
+    def test_calendar_today_entries_remain_visible_while_browsing_other_months(self):
+        self.post(self.client, "/calendar/day/2026-12-25/new", title="Today one", body="Hidden one")
+        self.post(self.client, "/calendar/day/2026-12-25/new", title="Today two", body="Hidden two")
+        self.post(self.client, "/calendar/day/2027-01-03/new", title="January event", body="Hidden three")
+        with patch.object(self.blog, "datetime", wraps=datetime) as clock:
+            clock.now.return_value = datetime(2026, 12, 25, 12, 0)
+            page = self.client.get("/calendar?month=2027-01").get_data(as_text=True)
+            section = page.split('<section class="calendar-today"', 1)[1].split("</section>", 1)[0]
+            self.assertIn("Today one", section)
+            self.assertIn("Today two", section)
+            self.assertNotIn("January event", section)
+            self.assertIn("/calendar/day/2026-12-25#entry-1", section)
+            self.assertIn("January event", page)
+            self.assertNotIn("Hidden one", page)
+            self.assertNotIn('class="is-today"', page)
+            current = self.client.get("/calendar?month=2026-12").get_data(as_text=True)
+            self.assertEqual(current.count('class="is-today"'), 1)
+            self.assertRegex(current, r'<td class="is-today">\s*<a[^>]*aria-current="date"[^>]*aria-label="2026-12-25, 2 events"')
+            self.assertIn("Hidden one", self.client.get("/calendar/day/2026-12-25").get_data(as_text=True))
+            clock.now.return_value = datetime(2026, 12, 26, 12, 0)
+            empty = self.client.get("/calendar?month=2027-01").get_data(as_text=True)
+            self.assertIn("No events today.", empty)
+
+    def test_calendar_entries_survive_author_account_deletion(self):
+        author = self.add_user("CalendarAuthor")
+        author_client = self.blog.app.test_client()
+        self.login(author_client, author)
+        self.post(self.client, "/u/CalendarAuthor/calendar-access")
+        self.post(author_client, "/calendar/day/2028-02-29/new", title="Event", body="Details")
+        self.blog.migrate_db()
+        self.assertEqual(self.post(author_client, "/settings/delete",
+                                   current_password="test-password").status_code, 302)
+        self.assertFalse(self.execute("SELECT user_id FROM calendar_access WHERE user_id = ?", (author,)))
+        page = self.client.get("/calendar/day/2028-02-29").get_data(as_text=True)
+        self.assertIn("Details", page)
+        self.assertIn("Originally by CalendarAuthor", page)
 
     def test_scores_show_each_enabled_leaderboard_and_keep_rankings_separate(self):
         self.add_user("Zero")

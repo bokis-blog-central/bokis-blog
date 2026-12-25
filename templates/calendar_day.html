@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block title %}{{ day }} | Boki's calendar | {% endblock %}
+{% block extra_head %}{% include "_post_fonts.html" %}{% endblock %}
+{% block content %}
+<div class="wrap page">
+  <p><a href="{{ url_for('calendar_page', month=day[:7]) }}">&larr; Back to calendar</a></p>
+  <h1 class="page-title">{{ day }}</h1>
+  <p><a class="button" href="{{ url_for('calendar_edit', day=day) }}">Add entry</a></p>
+  {% for entry in entries %}
+    <article class="calendar-entry" id="entry-{{ entry.id }}">
+      <h2>{{ entry.title }}</h2>
+      <p class="muted">By <a href="{{ url_for('profile', username=entry.username) }}">{{ entry.username }}</a></p>
+      <div class="article-body post-content">{{ entry.body|formatted_paragraphs }}</div>
+      {% if g.user.is_admin or g.user.id == entry.user_id %}
+        <div class="actions">
+          <a class="button secondary" href="{{ url_for('calendar_edit', entry_id=entry.id) }}">Edit</a>
+          <form method="post" action="{{ url_for('calendar_delete', entry_id=entry.id) }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <button type="submit" class="button danger">Delete</button>
+          </form>
+        </div>
+      {% endif %}
+    </article>
+  {% else %}<p class="empty">No entries for this day yet.</p>{% endfor %}
+</div>
+{% endblock %}
